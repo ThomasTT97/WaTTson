@@ -17,6 +17,9 @@ import {
   getDocFromServer 
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { SupplementaryDiscipline } from '../types';
+
+const ALLOWED_SUPPLEMENTARY_DISCIPLINES: SupplementaryDiscipline[] = ['strength', 'running', 'swimming', 'cycling', 'mobility'];
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
@@ -98,6 +101,7 @@ export interface UserCloudProfile {
   userGoal?: string;
   trainingMethodology?: 'polarized' | 'pyramidal' | 'norwegian';
   trainingMode?: 'cycling' | 'triathlon' | 'running';
+  supplementaryDisciplines?: SupplementaryDiscipline[];
   planMode?: 'power' | 'hr';
   ftp?: number;
   planContext?: string;
@@ -168,6 +172,15 @@ export async function saveUserCloudProfile(userId: string, data: Partial<UserClo
     if (data.userGoal !== undefined) cleanData.userGoal = data.userGoal;
     if (data.trainingMethodology !== undefined) cleanData.trainingMethodology = data.trainingMethodology;
     if (data.trainingMode !== undefined) cleanData.trainingMode = data.trainingMode;
+    if (data.supplementaryDisciplines !== undefined) {
+      cleanData.supplementaryDisciplines = Array.from(
+        new Set(
+          (Array.isArray(data.supplementaryDisciplines) ? data.supplementaryDisciplines : []).filter(
+            (d): d is SupplementaryDiscipline => ALLOWED_SUPPLEMENTARY_DISCIPLINES.includes(d as SupplementaryDiscipline)
+          )
+        )
+      ).slice(0, 5);
+    }
     if (data.planMode !== undefined) cleanData.planMode = data.planMode;
     if (data.ftp !== undefined && data.ftp !== null) cleanData.ftp = Number(data.ftp);
     if (data.planContext !== undefined) cleanData.planContext = data.planContext;

@@ -1,5 +1,5 @@
-import React, { memo } from 'react';
-import { Clock, Zap, Activity, Bike, ShieldAlert, Coffee, CheckCircle2, RefreshCw, CalendarPlus } from 'lucide-react';
+import React, { memo, useState, useRef } from 'react';
+import { Clock, Zap, Activity, Bike, ShieldAlert, Coffee, CheckCircle2, RefreshCw, CalendarPlus, Dumbbell, Sparkles, Trash2 } from 'lucide-react';
 import { WeeklyBriefing, formatDuration } from '../types';
 
 export type PlannedWorkoutSyncStatus = 'pushed' | 'outdated' | 'not_pushed';
@@ -8,6 +8,8 @@ interface SuggestedWorkoutCardProps {
   day: WeeklyBriefing['days'][0];
   absoluteIndex?: number;
   onClick: (day: WeeklyBriefing['days'][0]) => void;
+  onRemove?: (day: WeeklyBriefing['days'][0]) => void;
+  onReplace?: (day: WeeklyBriefing['days'][0]) => void;
   isToday?: boolean;
   date?: Date;
   intervalsSyncStatus?: PlannedWorkoutSyncStatus | null;
@@ -15,7 +17,6 @@ interface SuggestedWorkoutCardProps {
 
 export const formatPlannedRideTitle = (focusStr?: string): string => {
   if (!focusStr) return 'Ride';
-  // Remove various parenthetical duration/pattern info to keep titles clean: (60m), (1h), (2x15m), (4x intervals), etc.
   const cleanedFocus = focusStr
     .replace(/\s*\(\s*\d+(?:\.\d+)?\s*[hms]\s*\)/gi, '')
     .replace(/\s*\(\s*\d+\s*[x×]\s*\d+\s*[hms]\s*(?:.*)?\)/gi, '')
@@ -33,7 +34,17 @@ export const formatPlannedRideTitle = (focusStr?: string): string => {
     lower.includes('commute') ||
     lower.includes('brick') ||
     lower.includes('race') ||
-    lower.includes('workout')
+    lower.includes('workout') ||
+    lower.includes('gym') ||
+    lower.includes('strength') ||
+    lower.includes('weight') ||
+    lower.includes('mobility') ||
+    lower.includes('core') ||
+    lower.includes('yoga') ||
+    lower.includes('pilates') ||
+    lower.includes('stretch') ||
+    lower.includes('session') ||
+    lower.includes('training')
   ) {
     return trimmed;
   }
@@ -45,10 +56,39 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
   day, 
   absoluteIndex, 
   onClick,
+  onRemove,
+  onReplace,
   isToday = false,
   date,
   intervalsSyncStatus = null
 }) => {
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+  const touchStartX = useRef(0);
+
+  const handleTouchStart = (e: React.TouchEvent | React.MouseEvent) => {
+    const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
+    touchStartX.current = clientX;
+    setIsSwiping(true);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent | React.MouseEvent) => {
+    if (!isSwiping) return;
+    const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
+    const diff = clientX - touchStartX.current;
+    setSwipeOffset(Math.max(-140, Math.min(140, diff)));
+  };
+
+  const handleTouchEnd = () => {
+    setIsSwiping(false);
+    if (swipeOffset < -60) {
+      if (onRemove) onRemove(day);
+    } else if (swipeOffset > 60) {
+      if (onReplace) onReplace(day);
+    }
+    setSwipeOffset(0);
+  };
+
   if (!day) return null;
   const getDayAbbr = (dayStr: string) => {
     const lower = dayStr.toLowerCase();
@@ -73,7 +113,11 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
 
   const getSportInfo = (focusStr?: string) => {
     const lower = (focusStr || '').toLowerCase();
-    if (lower.includes('run') || lower.includes('running') || lower.includes('brick')) {
+    if (lower.includes('gym') || lower.includes('strength') || lower.includes('weight') || lower.includes('kracht')) {
+      return { name: 'Gym', color: 'text-purple-400/80' };
+    } else if (lower.includes('mobility') || lower.includes('core') || lower.includes('yoga') || lower.includes('pilates') || lower.includes('stretch')) {
+      return { name: 'Mobility', color: 'text-teal-400/80' };
+    } else if (lower.includes('run') || lower.includes('running') || lower.includes('brick') || lower.includes('jog')) {
       return { name: 'Run', color: 'text-orange-400/60' };
     } else if (lower.includes('swim') || lower.includes('swimming') || lower.includes('pool')) {
       return { name: 'Swim', color: 'text-sky-400/60' };
@@ -110,48 +154,6 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
   const isRest = day.intensity === 'Rest' || 
                  (day.focus || '').toLowerCase().includes('rest') || 
                  (day.duration_target !== undefined && day.duration_target <= 0);
-
-  if (isRest) {
-    return (
-      <div 
-        onClick={() => onClick(day)}
-        className={`p-3 rounded-2xl cursor-pointer active:scale-[0.99] transition-all duration-200 group flex items-center gap-3 border border-dashed bg-arcering relative overflow-hidden ${
-          isToday 
-            ? 'border-white/25 hover:border-white/35' 
-            : 'border-white/10 hover:border-white/20'
-        }`}
-      >
-        {/* Date block */}
-        <div className={`w-9 h-9 rounded-xl flex flex-col items-center justify-center shrink-0 border transition-colors bg-[#080b11]/90 backdrop-blur-sm ${
-          isToday 
-            ? 'border-white/20 text-slate-200' 
-            : 'border-white/[0.08] text-slate-400 group-hover:border-white/15'
-        }`}>
-          <span className="text-[7.5px] font-bold uppercase leading-none mb-0.5 tracking-wider text-slate-400">{weekday}</span>
-          <span className="text-xs font-bold font-mono leading-none text-slate-200">{dayNum || '–'}</span>
-        </div>
-
-        {/* Focus description & REST badge */}
-        <div className="flex-1 min-w-0 flex flex-col justify-center">
-          <div className="flex items-center gap-2">
-            <h3 className="font-semibold text-xs truncate leading-tight tracking-tight text-slate-300 group-hover:text-white transition-colors">
-              {day.focus || 'Rest Day'}
-            </h3>
-            <span className="text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shrink-0 text-slate-400 bg-[#080b11]/90 backdrop-blur-sm border border-white/[0.08]">
-              <Coffee size={9} /> Rest
-            </span>
-          </div>
-        </div>
-
-        {/* Cozy rest icon */}
-        <div className="flex items-center justify-center shrink-0">
-          <div className="p-1.5 rounded-xl border border-white/[0.08] bg-[#080b11]/90 backdrop-blur-sm text-slate-500 group-hover:text-slate-400 flex items-center justify-center transition-colors">
-            <Coffee size={13} />
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   const intensityColors: Record<string, string> = {
     'Hard': 'text-amber-400/90 bg-amber-500/10 border-amber-500/20',
@@ -203,85 +205,134 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
       : 'text-blue-400';
 
   return (
-    <div 
-      onClick={() => onClick(day)}
-      className={`p-3 rounded-2xl cursor-pointer active:scale-[0.99] transition-all duration-200 group flex items-center gap-3 border ${cardSurfaceClasses}`}
-    >
-      <div className={`w-9 h-9 rounded-xl flex flex-col items-center justify-center shrink-0 border transition-colors ${dateTileClasses}`}>
-        <span className={`text-[7.5px] font-bold uppercase leading-none mb-0.5 tracking-wider ${dateWeekdayColor}`}>{weekday}</span>
-        <span className={`text-xs font-bold font-mono leading-none ${dateNumberColor}`}>{dayNum || '–'}</span>
+    <div className="relative overflow-hidden rounded-2xl select-none my-1">
+      {/* Background Indicator Layer */}
+      <div className="absolute inset-0 flex items-center justify-between px-4 z-0 rounded-2xl bg-[#080b11]">
+        <div className={`flex items-center gap-1.5 text-blue-400 text-xs font-semibold transition-opacity ${swipeOffset > 15 ? 'opacity-100' : 'opacity-0'}`}>
+          <RefreshCw size={14} />
+          <span>Replace</span>
+        </div>
+        <div className={`flex items-center gap-1.5 text-red-400 text-xs font-semibold transition-opacity ${swipeOffset < -15 ? 'opacity-100' : 'opacity-0'}`}>
+          <span>Remove</span>
+          <Trash2 size={14} />
+        </div>
       </div>
 
-      <div className="flex-1 min-w-0 flex flex-col justify-center">
-        <div className="flex items-center gap-2 mb-0.5">
-          <h3 className={`font-semibold text-xs truncate leading-tight tracking-tight transition-colors ${titleClasses}`}>
-            {formatPlannedRideTitle(day.focus)}
-          </h3>
-          <span className={`text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider border shrink-0 ${
-            intensityColors[day.intensity] || intensityColors['Medium']
-          }`}>
-            {day.intensity}
-          </span>
-          {(day.isAdditionalSession || day.sessionSlot === 'second') && (
-            <span className="text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider border border-white/10 bg-white/[0.04] text-slate-300 shrink-0">
-              2nd
-            </span>
-          )}
+      {/* Foreground Card */}
+      <div 
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onMouseDown={handleTouchStart}
+        onMouseMove={handleTouchMove}
+        onMouseUp={handleTouchEnd}
+        onMouseLeave={() => { if (isSwiping) { setIsSwiping(false); setSwipeOffset(0); } }}
+        onClick={() => {
+          if (Math.abs(swipeOffset) > 5) return;
+          onClick(day);
+        }}
+        style={{ transform: `translateX(${swipeOffset}px)`, transition: isSwiping ? 'none' : 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}
+        className={`p-3 rounded-2xl cursor-pointer active:scale-[0.99] group flex items-center gap-3 border relative z-10 bg-[#0d121c] ${
+          isRest ? (isToday ? 'border-white/25 hover:border-white/35 bg-arcering' : 'border-white/10 hover:border-white/20 bg-arcering') : cardSurfaceClasses
+        }`}
+      >
+        {/* Date block */}
+        <div className={`w-9 h-9 rounded-xl flex flex-col items-center justify-center shrink-0 border transition-colors ${isRest ? 'bg-[#080b11]/90 backdrop-blur-sm border-white/[0.08] text-slate-400' : dateTileClasses}`}>
+          <span className={`text-[7.5px] font-bold uppercase leading-none mb-0.5 tracking-wider ${isRest ? 'text-slate-400' : dateWeekdayColor}`}>{weekday}</span>
+          <span className={`text-xs font-bold font-mono leading-none ${isRest ? 'text-slate-200' : dateNumberColor}`}>{dayNum || '–'}</span>
         </div>
-        
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <div className="flex items-center gap-1 text-[10.5px] font-medium text-slate-400">
-            <Clock size={10} className="text-slate-500" />
-            <span>{formatWorkoutDuration(day.duration_target)}</span>
-          </div>
 
-          <div className="flex items-center gap-1 text-[10.5px] font-medium text-slate-400">
-            {sport.name === 'Run' ? (
-              <Activity size={10} className="text-orange-400" />
-            ) : sport.name === 'Swim' ? (
-              <Activity size={10} className="text-sky-400" />
-            ) : sport.name === 'Rest' ? (
-              <ShieldAlert size={10} className="text-slate-500" />
+        {/* Focus description */}
+        <div className="flex-1 min-w-0 flex flex-col justify-center">
+          <div className="flex items-center gap-2 mb-0.5">
+            <h3 className={`font-semibold text-xs truncate leading-tight tracking-tight transition-colors ${isRest ? 'text-slate-300 group-hover:text-white' : titleClasses}`}>
+              {day.focus || 'Rest Day'}
+            </h3>
+            {isRest ? (
+              <span className="text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shrink-0 text-slate-400 bg-[#080b11]/90 backdrop-blur-sm border border-white/[0.08]">
+                <Coffee size={9} /> Rest
+              </span>
             ) : (
-              <Bike size={10} className={isToday ? 'text-blue-400' : 'text-slate-500'} />
+              <>
+                <span className={`text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider border shrink-0 ${
+                  intensityColors[day.intensity] || intensityColors['Medium']
+                }`}>
+                  {day.intensity}
+                </span>
+                {(day.isAdditionalSession || day.sessionSlot === 'second') && (
+                  <span className="text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider border border-white/10 bg-white/[0.04] text-slate-300 shrink-0">
+                    2nd
+                  </span>
+                )}
+              </>
             )}
-            <span>{sport.name} Session</span>
           </div>
+          
+          {!isRest && (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <div className="flex items-center gap-1 text-[10.5px] font-medium text-slate-400">
+                <Clock size={10} className="text-slate-500" />
+                <span>{formatWorkoutDuration(day.duration_target)}</span>
+              </div>
 
-          {isPushed && (
-            <div className="flex items-center gap-1 text-[10px] font-medium text-slate-400/90">
-              <CheckCircle2 size={9.5} className="text-emerald-400/75 shrink-0" />
-              <span>On Intervals</span>
-            </div>
-          )}
+              <div className="flex items-center gap-1 text-[10.5px] font-medium text-slate-400">
+                {sport.name === 'Gym' ? (
+                  <Dumbbell size={10} className="text-purple-400" />
+                ) : sport.name === 'Mobility' ? (
+                  <Sparkles size={10} className="text-teal-400" />
+                ) : sport.name === 'Run' ? (
+                  <Activity size={10} className="text-orange-400" />
+                ) : sport.name === 'Swim' ? (
+                  <Activity size={10} className="text-sky-400" />
+                ) : sport.name === 'Rest' ? (
+                  <ShieldAlert size={10} className="text-slate-500" />
+                ) : (
+                  <Bike size={10} className={isToday ? 'text-blue-400' : 'text-slate-500'} />
+                )}
+                <span>{sport.name} Session</span>
+              </div>
 
-          {isOutdated && (
-            <div className="flex items-center gap-1 text-[10px] font-medium text-amber-300/85">
-              <RefreshCw size={9.5} className="text-amber-400/80 shrink-0" />
-              <span>Update needed</span>
-            </div>
-          )}
+              {isPushed && (
+                <div className="flex items-center gap-1 text-[10px] font-medium text-slate-400/90">
+                  <CheckCircle2 size={9.5} className="text-emerald-400/75 shrink-0" />
+                  <span>On Intervals</span>
+                </div>
+              )}
 
-          {isNotPushed && (
-            <div className="flex items-center gap-1 text-[10px] font-medium text-slate-500 group-hover:text-slate-300 transition-colors">
-              <CalendarPlus size={9.5} className="text-slate-500 shrink-0" />
-              <span>Not pushed</span>
+              {isOutdated && (
+                <div className="flex items-center gap-1 text-[10px] font-medium text-amber-300/85">
+                  <RefreshCw size={9.5} className="text-amber-400/80 shrink-0" />
+                  <span>Update needed</span>
+                </div>
+              )}
+
+              {isNotPushed && (
+                <div className="flex items-center gap-1 text-[10px] font-medium text-slate-500 group-hover:text-slate-300 transition-colors">
+                  <CalendarPlus size={9.5} className="text-slate-500 shrink-0" />
+                  <span>Not pushed</span>
+                </div>
+              )}
             </div>
           )}
         </div>
-      </div>
 
-      <div className="flex flex-col items-end justify-center shrink-0">
-        {day.load_target > 0 ? (
-          <div className="flex flex-col items-end">
-            <span className={`text-xs font-bold font-mono leading-none ${tssColor}`}>{day.load_target}</span>
-            <span className="text-[7.5px] font-semibold uppercase tracking-wider text-slate-500 mt-0.5">TSS</span>
-          </div>
-        ) : (
-          <div className="flex flex-col items-end">
-            <span className="text-[10px] font-semibold text-slate-500 leading-none">REST</span>
-          </div>
-        )}
+        {/* TSS or Rest icon */}
+        <div className="flex flex-col items-end justify-center shrink-0">
+          {isRest ? (
+            <div className="p-1.5 rounded-xl border border-white/[0.08] bg-[#080b11]/90 backdrop-blur-sm text-slate-500 group-hover:text-slate-400 flex items-center justify-center transition-colors">
+              <Coffee size={13} />
+            </div>
+          ) : day.load_target > 0 ? (
+            <div className="flex flex-col items-end">
+              <span className={`text-xs font-bold font-mono leading-none ${tssColor}`}>{day.load_target}</span>
+              <span className="text-[7.5px] font-semibold uppercase tracking-wider text-slate-500 mt-0.5">TSS</span>
+            </div>
+          ) : (
+            <div className="flex flex-col items-end">
+              <span className="text-[10px] font-semibold text-slate-500 leading-none">REST</span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

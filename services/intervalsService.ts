@@ -1295,7 +1295,7 @@ export const getAnnualPowerCurves = async (creds: IntervalsCredentials, yearsCou
   return results.sort((a, b) => b.year - a.year);
 };
 
-export const getSportGroup = (sportType?: string): 'cycling' | 'running' | 'swimming' | 'other' => {
+export const getSportGroup = (sportType?: string): 'cycling' | 'running' | 'swimming' | 'strength' | 'mobility' | 'other' => {
   const lower = (sportType || 'ride').toLowerCase();
   if (lower.includes('ride') || lower.includes('bike') || lower.includes('cycling') || lower === 'virtualride' || lower === 'gravelride' || lower === 'mountainbikeride' || lower === 'ebikeride') {
     return 'cycling';
@@ -1305,6 +1305,12 @@ export const getSportGroup = (sportType?: string): 'cycling' | 'running' | 'swim
   }
   if (lower.includes('swim') || lower === 'openwaterswim') {
     return 'swimming';
+  }
+  if (lower.includes('weight') || lower.includes('strength') || lower.includes('gym') || lower === 'crossfit') {
+    return 'strength';
+  }
+  if (lower.includes('yoga') || lower.includes('pilates') || lower.includes('mobility') || lower.includes('stretch')) {
+    return 'mobility';
   }
   return 'other';
 };

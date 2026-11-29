@@ -5,7 +5,9 @@ import {
   Wellness, 
   AnnualPowerCurve, 
   WeeklyBriefing, 
-  DailySuggestion 
+  DailySuggestion,
+  TrainingMode,
+  SupplementaryDiscipline
 } from '../types';
 import { streamChatMessage } from '../services/geminiService';
 import { 
@@ -62,12 +64,18 @@ interface ChatWindowProps {
   getChatStorageKey: (uid?: string | null) => string;
   getChatClearedKey: (uid?: string | null) => string;
   isActive?: boolean;
+  trainingMode?: TrainingMode;
+  supplementaryDisciplines?: SupplementaryDiscipline[];
 }
 
-const QUICK_TOPICS = [
-  { label: "Today's Ride", query: "What should I focus on for today's session based on my readiness?", icon: <Zap size={12} /> },
+const getQuickTopics = (trainingMode?: TrainingMode) => [
+  {
+    label: trainingMode && trainingMode !== 'cycling' ? "Today's Session" : "Today's Ride",
+    query: "What should I focus on for today's session based on my readiness?",
+    icon: <Zap size={12} />
+  },
   { label: "Training Load", query: "How is my current training load and fatigue trending?", icon: <TrendingUp size={12} /> },
-  { label: "Review Week", query: "Can you analyze my recent rides and key intervals?", icon: <Calendar size={12} /> },
+  { label: "Review Week", query: "Can you analyze my recent training sessions and key efforts?", icon: <Calendar size={12} /> },
   { label: "Power Curve", query: "What are my recent power breakthroughs and milestones?", icon: <Flame size={12} /> }
 ];
 
@@ -94,8 +102,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     saveUserCloudProfile,
     getChatStorageKey,
     getChatClearedKey,
-    isActive = false
+    isActive = false,
+    trainingMode = 'cycling',
+    supplementaryDisciplines = []
   } = props;
+  const QUICK_TOPICS = useMemo(() => getQuickTopics(trainingMode), [trainingMode]);
 
   const [chatInput, setChatInput] = useState('');
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
@@ -408,7 +419,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           weeklyBriefing,
           suggestion,
           planContext,
-          ftp: ftp || 250
+          ftp: ftp || 250,
+          trainingMode,
+          supplementaryDisciplines
         },
         (chunk) => {
           accumulatedRaw += chunk;
@@ -520,7 +533,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           {messages.length === 0 ? (
             <EmptyState 
               key="empty-state"
-              onTopicClick={handleSendMessage} 
+              onTopicClick={handleSendMessage}
+              topics={QUICK_TOPICS}
+              trainingMode={trainingMode}
             />
           ) : (
             <div key="message-list" className="space-y-6 max-w-2xl mx-auto w-full">
@@ -604,7 +619,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
 /**
  * Empty State - Intro with Topics
  */
-const EmptyState: React.FC<{ onTopicClick: (q: string) => void }> = ({ onTopicClick }) => (
+const EmptyState: React.FC<{
+  onTopicClick: (q: string) => void;
+  topics: ReturnType<typeof getQuickTopics>;
+  trainingMode?: TrainingMode;
+}> = ({ onTopicClick, topics, trainingMode = 'cycling' }) => (
   <motion.div 
     initial={{ opacity: 0, y: 20 }}
     animate={{ opacity: 1, y: 0 }}
@@ -625,11 +644,13 @@ const EmptyState: React.FC<{ onTopicClick: (q: string) => void }> = ({ onTopicCl
       I'm waTTson
     </h3>
     <p className="text-sm text-slate-400 leading-relaxed mb-10 max-w-sm">
-      Your cycling performance coach. I analyze your power data, fatigue, and schedule to keep you on track.
+      {trainingMode === 'cycling'
+        ? 'Your cycling performance coach. I analyze your power data, fatigue, and schedule to keep you on track.'
+        : 'Your endurance performance coach. I analyze your training load, fatigue, and schedule to keep you on track.'}
     </p>
 
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-left">
-      {QUICK_TOPICS.map((topic, i) => (
+      {topics.map((topic, i) => (
         <motion.button
           key={topic.label}
           initial={{ opacity: 0, y: 10 }}

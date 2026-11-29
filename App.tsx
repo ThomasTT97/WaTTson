@@ -12,6 +12,7 @@ import {
   WeeklyBriefing,
   TrainingMode,
   TrainingMethodology,
+  SupplementaryDiscipline,
   ThreeMonthReview,
   PlannedWorkout,
   formatDuration
@@ -30,7 +31,8 @@ import {
   harmonizeBriefingWithAvailability,
   parseBriefingDayDate,
   parseDetailedScheduleFromDirective,
-  isSecondSessionDirective
+  isSecondSessionDirective,
+  isNonCyclingFocus
 } from './services/directiveService';
 import { ActivityCard } from './components/ActivityCard';
 import { SuggestedWorkoutCard, formatPlannedRideTitle, PlannedWorkoutSyncStatus } from './components/SuggestedWorkoutCard';
@@ -100,7 +102,10 @@ import {
   Trash2,
   Sliders,
   Coffee,
-  CalendarPlus
+  CalendarPlus,
+  Dumbbell,
+  Footprints,
+  Waves
 } from 'lucide-react';
 
 const CyclistIcon = ({ size = 24, className = "" }: { size?: number, className?: string }) => (
@@ -354,6 +359,25 @@ const App: React.FC = () => {
   });
   const [trainingMode, setTrainingMode] = useState<TrainingMode>(() => {
     return (localStorage.getItem('wattson_training_mode') as TrainingMode) || 'cycling';
+  });
+  const [supplementaryDisciplines, setSupplementaryDisciplines] = useState<SupplementaryDiscipline[]>(() => {
+    try {
+      const saved = localStorage.getItem('wattson_supplementary_disciplines');
+      const mode = (localStorage.getItem('wattson_training_mode') as TrainingMode) || 'cycling';
+      const allowed: SupplementaryDiscipline[] =
+        mode === 'triathlon'
+          ? ['strength', 'mobility']
+          : mode === 'running'
+            ? ['strength', 'cycling', 'swimming', 'mobility']
+            : ['strength', 'running', 'swimming', 'mobility'];
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.filter((d): d is SupplementaryDiscipline => allowed.includes(d))));
+        }
+      }
+    } catch {}
+    return [];
   });
   const [trainingMethodology, setTrainingMethodology] = useState<TrainingMethodology>(() => {
     return (localStorage.getItem('wattson_training_methodology') as TrainingMethodology) || 'polarized';
@@ -832,6 +856,16 @@ const App: React.FC = () => {
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
+  const handleRemoveWorkout = (date: Date) => {
+    const dateStr = toLocalDateStr(date);
+    handleApplyScheduleChange(`Make ${dateStr} a Rest Day`);
+  };
+
+  const handleReplaceWorkout = (date: Date) => {
+    const dateStr = toLocalDateStr(date);
+    handleApplyScheduleChange(`Replace workout on ${dateStr} with a 45m Gym & Strength session`);
+  };
+
   const handleApplyScheduleChange = (
     newTweakDirective: string,
     updatedDays?: DayDurationItem[],
@@ -1155,7 +1189,9 @@ const App: React.FC = () => {
 
   const detectIntervalsWorkoutType = (titleOrFocus?: string): string => {
     const lower = (titleOrFocus || '').toLowerCase();
-    if (lower.includes('run') || lower.includes('brick')) return 'Run';
+    if (/(?:\bgym\b|strength|weights?|weight\s*training|resistance|kettlebell|squat|krachttraining|kracht)/.test(lower)) return 'WeightTraining';
+    if (/(?:mobility|core\s*(?:&|and)?\s*mobility|\bcore\b|yoga|pilates|stretch(?:ing)?|flexibility|stabiliteit|romp)/.test(lower)) return 'Yoga';
+    if (lower.includes('run') || lower.includes('brick') || /\bjog\b/.test(lower)) return 'Run';
     if (lower.includes('swim') || lower.includes('pool')) return 'Swim';
     return 'Ride';
   };
@@ -1563,6 +1599,8 @@ const App: React.FC = () => {
   trainingMethodologyRef.current = trainingMethodology;
   const trainingModeRef = useRef(trainingMode);
   trainingModeRef.current = trainingMode;
+  const supplementaryDisciplinesRef = useRef(supplementaryDisciplines);
+  supplementaryDisciplinesRef.current = supplementaryDisciplines;
   const planModeRef = useRef(planMode);
   planModeRef.current = planMode;
   const ftpRef = useRef(ftp);
@@ -1608,12 +1646,24 @@ const App: React.FC = () => {
       updates.trainingMethodology = trainingMethodologyRef.current;
     }
 
-    // 3. Training Mode
+    // 3. Training Mode & Supplementary Disciplines
     const storedMode = localStorage.getItem('wattson_training_mode');
     if (storedMode && ['cycling', 'triathlon', 'running'].includes(storedMode)) {
       updates.trainingMode = storedMode as TrainingMode;
     } else if (trainingModeRef.current && trainingModeRef.current !== 'cycling') {
       updates.trainingMode = trainingModeRef.current;
+    }
+
+    const storedSupp = localStorage.getItem('wattson_supplementary_disciplines');
+    if (storedSupp) {
+      try {
+        const parsed = JSON.parse(storedSupp);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          updates.supplementaryDisciplines = parsed as SupplementaryDiscipline[];
+        }
+      } catch {}
+    } else if (supplementaryDisciplinesRef.current.length > 0) {
+      updates.supplementaryDisciplines = supplementaryDisciplinesRef.current;
     }
 
     // 4. Plan Mode
@@ -1735,6 +1785,14 @@ const App: React.FC = () => {
       if (profile.trainingMode && profile.trainingMode !== trainingModeRef.current) {
         setTrainingMode(profile.trainingMode);
         safeSetItem('wattson_training_mode', profile.trainingMode);
+      }
+      if (Array.isArray(profile.supplementaryDisciplines)) {
+        const nextStr = JSON.stringify(profile.supplementaryDisciplines);
+        const curStr = JSON.stringify(supplementaryDisciplinesRef.current);
+        if (nextStr !== curStr) {
+          setSupplementaryDisciplines(profile.supplementaryDisciplines);
+          safeSetItem('wattson_supplementary_disciplines', nextStr);
+        }
       }
       if (profile.planMode && profile.planMode !== planModeRef.current) {
         setPlanMode(profile.planMode);
@@ -1882,6 +1940,7 @@ const App: React.FC = () => {
               chatHistoryJson: localUpdates.chatHistoryJson ?? (messagesRef.current.length > 0 ? JSON.stringify(messagesRef.current.slice(-50)) : undefined),
               trainingMethodology: localUpdates.trainingMethodology || trainingMethodologyRef.current,
               trainingMode: localUpdates.trainingMode || trainingModeRef.current,
+              supplementaryDisciplines: localUpdates.supplementaryDisciplines ?? supplementaryDisciplinesRef.current,
               planMode: localUpdates.planMode || planModeRef.current,
               ftp: localUpdates.ftp ?? (ftpRef.current || undefined),
               planContext: localUpdates.planContext ?? (planContextRef.current || undefined),
@@ -1950,13 +2009,14 @@ const App: React.FC = () => {
         userGoal,
         trainingMethodology,
         trainingMode,
+        supplementaryDisciplines,
         planMode,
         ftp: ftp || undefined,
         planContext: planContext || ''
       });
     }, 1200);
     return () => clearTimeout(timeout);
-  }, [userGoal, trainingMethodology, trainingMode, planMode, ftp, planContext, currentUser, syncToCloud]);
+  }, [userGoal, trainingMethodology, trainingMode, supplementaryDisciplines, planMode, ftp, planContext, currentUser, syncToCloud]);
 
   // Sync Chat History to Firestore (debounced)
   useEffect(() => {
@@ -2277,7 +2337,7 @@ const App: React.FC = () => {
       const fetchNewSuggestion = async () => {
         setLoadingSuggestion(true);
         try {
-          const data = await getDailySuggestion(activities!, userGoal, hasRideToday, ftp || undefined, trainingMethodology, trainingMode);
+          const data = await getDailySuggestion(activities!, userGoal, hasRideToday, ftp || undefined, trainingMethodology, trainingMode, supplementaryDisciplines);
           setSuggestion(data);
           safeSetItem('wattson_daily_cache', JSON.stringify(data));
         } catch (err) {
@@ -2288,7 +2348,7 @@ const App: React.FC = () => {
       };
       fetchNewSuggestion();
     }
-  }, [activities, userGoal, hasRideToday, trainingMethodology, currentDateKey]);
+  }, [activities, userGoal, hasRideToday, trainingMethodology, trainingMode, supplementaryDisciplines, currentDateKey]);
 
   const fetchWeeklyBriefingData = useCallback(async (
     customPlanContext?: string,
@@ -2330,7 +2390,7 @@ const App: React.FC = () => {
       const activeTrainingMode = trainingModeArg || trainingMode;
       const existingBriefingForPrompt = overrideExistingBriefing !== undefined ? overrideExistingBriefing : weeklyBriefingRef.current;
 
-      const data = await getWeeklyBriefing(activities, wellnessData, userGoal, startContext, ftp || undefined, powerCurves, ctxToUse || undefined, force, activeMode, activeTrainingMode, weekIndex, trainingMethodology, existingBriefingForPrompt);
+      const data = await getWeeklyBriefing(activities, wellnessData, userGoal, startContext, ftp || undefined, powerCurves, ctxToUse || undefined, force, activeMode, activeTrainingMode, weekIndex, trainingMethodology, existingBriefingForPrompt, supplementaryDisciplines);
       const harmonizedData = harmonizeBriefingWithAvailability(data, ctxToUse, ftp || 250);
       let finalTodayAdapted: WeeklyBriefing['days'][0] | undefined = harmonizedData.days?.[0];
 
@@ -2429,7 +2489,7 @@ const App: React.FC = () => {
         setShowTweakSuccessNotice(true);
       }
     }
-  }, [activities, wellnessData, userGoal, suggestion, ftp, powerCurves, planContext, planMode, trainingMode, trainingMethodology, lastAppliedTweak]);
+  }, [activities, wellnessData, userGoal, suggestion, ftp, powerCurves, planContext, planMode, trainingMode, supplementaryDisciplines, trainingMethodology, lastAppliedTweak]);
 
   // Immediate consistency check on startup: harmonize weeklyBriefing with saved availability
   useEffect(() => {
@@ -3508,6 +3568,8 @@ const App: React.FC = () => {
                         setSelectedSuggestedDay(day);
                         setSelectedSuggestedDate(nextRideFromPlan.date);
                       }}
+                      onRemove={() => handleRemoveWorkout(nextRideFromPlan.date)}
+                      onReplace={() => handleReplaceWorkout(nextRideFromPlan.date)}
                       isToday={isTodayRide}
                     />
                   );
@@ -3672,7 +3734,17 @@ const App: React.FC = () => {
                             sessionSlot: item.dayData!.sessionSlot
                           }, item.date).status;
                           return (
-                            <SuggestedWorkoutCard key={item.key} day={item.dayData!} absoluteIndex={item.absoluteIndex ?? 0} date={item.date} intervalsSyncStatus={syncStatus} onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} isToday={false} />
+                            <SuggestedWorkoutCard 
+                              key={item.key} 
+                              day={item.dayData!} 
+                              absoluteIndex={item.absoluteIndex ?? 0} 
+                              date={item.date} 
+                              intervalsSyncStatus={syncStatus} 
+                              onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} 
+                              onRemove={() => handleRemoveWorkout(item.date)}
+                              onReplace={() => handleReplaceWorkout(item.date)}
+                              isToday={false} 
+                            />
                           );
                         })}
                       </motion.div>
@@ -3692,7 +3764,17 @@ const App: React.FC = () => {
                             sessionSlot: item.dayData!.sessionSlot
                           }, item.date).status;
                           return (
-                            <SuggestedWorkoutCard key={item.key} day={item.dayData!} absoluteIndex={item.absoluteIndex ?? 0} date={item.date} intervalsSyncStatus={syncStatus} onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} isToday={false} />
+                            <SuggestedWorkoutCard 
+                              key={item.key} 
+                              day={item.dayData!} 
+                              absoluteIndex={item.absoluteIndex ?? 0} 
+                              date={item.date} 
+                              intervalsSyncStatus={syncStatus} 
+                              onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} 
+                              onRemove={() => handleRemoveWorkout(item.date)}
+                              onReplace={() => handleReplaceWorkout(item.date)}
+                              isToday={false} 
+                            />
                           );
                         })}
                       </div>
@@ -3733,6 +3815,8 @@ const App: React.FC = () => {
                               date={item.date}
                               intervalsSyncStatus={syncStatus}
                               onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} 
+                              onRemove={() => handleRemoveWorkout(item.date)}
+                              onReplace={() => handleReplaceWorkout(item.date)}
                               isToday={true} 
                             />
                           );
@@ -3820,7 +3904,7 @@ const App: React.FC = () => {
                         className="w-full py-2.5 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] active:scale-[0.99] border border-white/[0.08] hover:border-emerald-500/40 text-[11px] font-semibold text-slate-200 hover:text-white transition-all flex items-center justify-center gap-2 shadow-sm group"
                       >
                         <ChevronDown size={14} className="text-emerald-400 group-hover:translate-y-0.5 transition-transform" />
-                        <span>Load More Rides (+25)</span>
+                        <span>{trainingMode === 'cycling' ? 'Load More Rides (+25)' : 'Load More Training (+25)'}</span>
                         <span className="text-[10px] text-slate-500 font-mono">
                           (Showing {Math.min(visiblePastCount, ridesSections.sortedPastItems.length)} of {ridesSections.sortedPastItems.length})
                         </span>
@@ -3831,7 +3915,7 @@ const App: React.FC = () => {
                           onClick={() => setVisiblePastCount(ridesSections.sortedPastItems.length)}
                           className="text-[10px] text-slate-500 hover:text-emerald-400 transition-colors py-0.5"
                         >
-                          Load all {ridesSections.sortedPastItems.length} rides
+                          Load all {ridesSections.sortedPastItems.length} {trainingMode === 'cycling' ? 'rides' : 'sessions'}
                         </button>
                       )}
                     </div>
@@ -3861,6 +3945,8 @@ const App: React.FC = () => {
             weeklyBriefing={weeklyBriefing}
             planContext={planContext}
             ftp={ftp}
+            trainingMode={trainingMode}
+            supplementaryDisciplines={supplementaryDisciplines}
             currentUser={currentUser}
             handleAddTweakFromApp={handleAddTweakFromApp}
             safeSetItem={safeSetItem}
@@ -4005,8 +4091,8 @@ const App: React.FC = () => {
                             </div>
                             <div className="min-w-0">
                               <p className="text-xs font-bold text-white tracking-tight">Training Setup</p>
-                              <p className="text-[10.5px] text-slate-400 font-medium capitalize">
-                                {trainingMethodology.replace("_", " ")} · {trainingMode}
+                              <p className="text-[10.5px] text-slate-400 font-medium capitalize truncate max-w-[200px]">
+                                {trainingMethodology.replace("_", " ")} · {trainingMode}{supplementaryDisciplines.length > 0 ? ` · +${supplementaryDisciplines.length} extra` : ''}
                               </p>
                             </div>
                           </div>
@@ -4309,37 +4395,155 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {settingsView === "training_method" && (
+                {settingsView === "training_method" && (() => {
+                  const primaryOptions: {
+                    id: TrainingMode;
+                    label: string;
+                    subtitle: string;
+                    icon: React.ComponentType<{ size?: number; className?: string }>;
+                  }[] = [
+                    { id: 'cycling', label: 'Cycling', subtitle: 'Road, gravel & MTB', icon: Bike },
+                    { id: 'triathlon', label: 'Triathlon', subtitle: 'Swim, bike & run', icon: ActivityIcon },
+                    { id: 'running', label: 'Running', subtitle: 'Road & trail', icon: Footprints }
+                  ];
+
+                  const supplementaryCatalog: {
+                    id: SupplementaryDiscipline;
+                    label: string;
+                    hint: string;
+                    icon: React.ComponentType<{ size?: number; className?: string }>;
+                  }[] = [
+                    { id: 'strength', label: 'Gym / Strength', hint: 'Weights & force', icon: Dumbbell },
+                    { id: 'running', label: 'Running', hint: 'Cross-training runs', icon: Footprints },
+                    { id: 'cycling', label: 'Cycling', hint: 'Cross-training rides', icon: Bike },
+                    { id: 'swimming', label: 'Swimming', hint: 'Pool & low-impact', icon: Waves },
+                    { id: 'mobility', label: 'Core & Mobility', hint: 'Core, yoga & stretch', icon: Sparkles }
+                  ];
+
+                  const allowedSuppIds: SupplementaryDiscipline[] =
+                    trainingMode === 'triathlon'
+                      ? ['strength', 'mobility']
+                      : trainingMode === 'running'
+                        ? ['strength', 'cycling', 'swimming', 'mobility']
+                        : ['strength', 'running', 'swimming', 'mobility'];
+
+                  const visibleSuppOptions = supplementaryCatalog.filter(item => allowedSuppIds.includes(item.id));
+
+                  const handleSelectPrimaryDiscipline = (mode: TrainingMode) => {
+                    if (mode === trainingMode) return;
+                    const nextAllowed: SupplementaryDiscipline[] =
+                      mode === 'triathlon'
+                        ? ['strength', 'mobility']
+                        : mode === 'running'
+                          ? ['strength', 'cycling', 'swimming', 'mobility']
+                          : ['strength', 'running', 'swimming', 'mobility'];
+                    const prunedSupp = supplementaryDisciplines.filter(d => nextAllowed.includes(d));
+                    setTrainingMode(mode);
+                    localStorage.setItem("wattson_training_mode", mode);
+                    setSupplementaryDisciplines(prunedSupp);
+                    safeSetItem("wattson_supplementary_disciplines", JSON.stringify(prunedSupp));
+                    setGeneratedWeeks([]);
+                    setWeeklyBriefing(null);
+                    fetchWeeklyBriefingData(undefined, true, undefined, mode, 1);
+                  };
+
+                  const handleToggleSupplementary = (disc: SupplementaryDiscipline) => {
+                    const exists = supplementaryDisciplines.includes(disc);
+                    const next = exists
+                      ? supplementaryDisciplines.filter(d => d !== disc)
+                      : [...supplementaryDisciplines, disc];
+                    setSupplementaryDisciplines(next);
+                    safeSetItem("wattson_supplementary_disciplines", JSON.stringify(next));
+                  };
+
+                  return (
                   <div className="space-y-4 animate-in fade-in duration-200 px-1">
                     <div className="space-y-3">
-                      <div className="bg-white/[0.02] p-4 rounded-xl border border-white/[0.06] space-y-2.5">
-                        <div className="flex items-center justify-between px-0.5">
-                          <span className="text-[10px] font-bold text-white uppercase tracking-wider">Discipline Mode</span>
-                          <span className="text-[9px] text-slate-400 font-medium">Activity focus</span>
+                      {/* Primary Discipline + Supplementary Cross-Training Submenu */}
+                      <div className="bg-white/[0.02] p-4 rounded-xl border border-white/[0.06] space-y-3.5">
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between px-0.5">
+                            <span className="text-[10px] font-bold text-white uppercase tracking-wider">Primary Discipline</span>
+                            <span className="text-[9px] text-slate-400 font-medium">Main sport focus</span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            {primaryOptions.map((opt) => {
+                              const isSelected = trainingMode === opt.id;
+                              const Icon = opt.icon;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => handleSelectPrimaryDiscipline(opt.id)}
+                                  className={`flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-xl border transition-all active:scale-95 cursor-pointer ${
+                                    isSelected
+                                      ? "bg-emerald-500/12 border-emerald-500/40 text-white font-bold shadow-[0_0_20px_rgba(16,185,129,0.08)]"
+                                      : "bg-white/[0.015] border-white/[0.06] text-slate-400 hover:text-slate-200 hover:bg-white/[0.03]"
+                                  }`}
+                                >
+                                  <Icon size={15} className={isSelected ? "text-emerald-400" : "text-slate-500"} />
+                                  <span className="text-[10px] uppercase tracking-wider">{opt.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-2">
-                          {(["cycling", "triathlon", "running"]).map((mode) => {
-                            const isSelected = trainingMode === mode;
-                            return (
-                              <button
-                                key={mode}
-                                onClick={() => {
-                                  setTrainingMode(mode as TrainingMode);
-                                  localStorage.setItem("wattson_training_mode", mode);
-                                  setGeneratedWeeks([]);
-                                  setWeeklyBriefing(null);
-                                  fetchWeeklyBriefingData(undefined, true, undefined, mode as TrainingMode, 1);
-                                }}
-                                className={`flex flex-col items-center justify-center py-2.5 px-2 rounded-xl border transition-all active:scale-95 cursor-pointer ${
-                                  isSelected
-                                    ? "bg-white/10 border-white/20 text-white font-bold"
-                                    : "bg-white/[0.01] border-white/5 text-slate-400 hover:text-slate-200"
-                                }`}
-                              >
-                                <span className="text-[10px] uppercase tracking-wider">{mode === "triathlon" ? "Triathlon" : mode === "running" ? "Running" : "Cycling"}</span>
-                              </button>
-                            );
-                          })}
+
+                        {/* Contextual Supplementary Training Submenu */}
+                        <div className="pt-3 border-t border-white/[0.06] space-y-2.5">
+                          <div className="flex items-center justify-between px-0.5">
+                            <span className="text-[9.5px] font-bold text-slate-200 uppercase tracking-wider">Include Other Training</span>
+                            <span className="text-[9px] font-mono text-emerald-400/90 font-semibold">
+                              {supplementaryDisciplines.length > 0 ? `${supplementaryDisciplines.length} active` : 'Optional'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-slate-400 leading-relaxed px-0.5">
+                            {trainingMode === 'triathlon'
+                              ? 'Swim, bike & run are already included. Enable strength or mobility so you can add them anytime via chat.'
+                              : `Allow waTTson to schedule supplementary sessions in your ${trainingMode} plan when requested via chat.`}
+                          </p>
+                          <div className="grid grid-cols-2 gap-2">
+                            {visibleSuppOptions.map((item) => {
+                              const active = supplementaryDisciplines.includes(item.id);
+                              const Icon = item.icon;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => handleToggleSupplementary(item.id)}
+                                  aria-pressed={active}
+                                  className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                                    active
+                                      ? "bg-emerald-500/10 border-emerald-500/30 text-white"
+                                      : "bg-white/[0.01] border-white/[0.06] text-slate-400 hover:text-slate-200 hover:bg-white/[0.03]"
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border ${
+                                      active
+                                        ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                                        : "bg-white/[0.03] border-white/[0.06] text-slate-500"
+                                    }`}>
+                                      <Icon size={13} />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className={`text-[10.5px] font-semibold truncate ${active ? "text-white" : "text-slate-300"}`}>
+                                        {item.label}
+                                      </p>
+                                      <p className="text-[8.5px] text-slate-500 truncate">{item.hint}</p>
+                                    </div>
+                                  </div>
+                                  <div className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                                    active
+                                      ? "bg-emerald-500 border-emerald-400 text-slate-950"
+                                      : "border-white/15 bg-transparent"
+                                  }`}>
+                                    {active && <Check size={10} strokeWidth={3} />}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
 
@@ -4390,7 +4594,8 @@ const App: React.FC = () => {
                       </Suspense>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {settingsView === "workout_library" && (
                   <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading workout library...</div>}>
@@ -4773,8 +4978,14 @@ const App: React.FC = () => {
             return f.includes('rest') || i === 'rest' || selectedSuggestedDay.load_target === 0;
           })();
 
+          const isNonCyclingSession = isNonCyclingFocus(selectedSuggestedDay.focus);
+
           const targetWattsDisplay = (() => {
             if (isRest) return 'Rest';
+            if (isNonCyclingSession) {
+              const f = (selectedSuggestedDay.focus || '').toLowerCase();
+              return /\b(?:run|running|jog|swim|swimming|pool)\b/.test(f) ? 'Pace / HR' : 'RPE / Effort';
+            }
             
             const avgWatts = calculateWorkoutAverageWatts(
               selectedSuggestedDay.workout_steps,
@@ -4976,6 +5187,7 @@ const App: React.FC = () => {
                                 steps={selectedSuggestedDay.workout_steps}
                                 currentFtp={ftp || undefined}
                                 originalFtp={weeklyBriefing?.ftp}
+                                isNonCycling={isNonCyclingSession}
                               />
                               <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 space-y-2">
                                 <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block border-b border-white/5 pb-1.5">
@@ -5236,6 +5448,7 @@ const App: React.FC = () => {
                       steps={currentWorkout.workout_steps} 
                       currentFtp={ftp || undefined}
                       originalFtp={weeklyBriefing?.ftp}
+                      isNonCycling={isNonCyclingFocus(currentWorkout.title)}
                     />
                   ) : (
                     <GroupedWorkoutStepsList 
@@ -5807,7 +6020,7 @@ const App: React.FC = () => {
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1">
         {[
           { id: 'dashboard', icon: LayoutDashboard, label: 'Overview' },
-          { id: 'rides', icon: Bike, label: 'Rides' },
+          { id: 'rides', icon: trainingMode === 'cycling' ? Bike : ActivityIcon, label: trainingMode === 'cycling' ? 'Rides' : 'Training' },
           { id: 'chat', icon: MessageSquare, label: 'waTTson' },
           { id: 'settings', icon: User, label: 'Profile' }
         ].map((item) => {

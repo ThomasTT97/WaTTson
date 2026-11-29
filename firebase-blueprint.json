@@ -40,6 +40,10 @@
           "description": "Selected training sport mode",
           "enum": ["cycling", "triathlon", "running"]
         },
+        "supplementaryDisciplines": {
+          "type": "array",
+          "description": "Enabled cross-training disciplines allowed in plans and chat (strength, running, swimming, cycling, mobility)"
+        },
         "planMode": {
           "type": "string",
           "description": "Target metric mode",

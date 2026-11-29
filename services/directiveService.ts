@@ -155,7 +155,11 @@ export type WorkoutFocusType =
   | 'sweetspot'
   | 'tempo'
   | 'endurance'
-  | 'recovery';
+  | 'recovery'
+  | 'strength'
+  | 'run'
+  | 'swim'
+  | 'mobility';
 
 export interface ScheduleRule {
   durationMins: number;
@@ -177,12 +181,22 @@ export interface DetailedScheduleMap {
 export function isSecondSessionDirective(text?: string | null): boolean {
   const lower = (text || '').toLowerCase();
   if (!lower) return false;
-  return /\b(?:second|2nd|tweede)\s+(?:training|workout|session|ride|spin|run|swim|rit|sessie)\b|\b(?:add|schedule|plan|do)\s+(?:a\s+)?(?:second|2nd|another|extra|additional)\b|\b(?:two|2)\s+(?:trainings?|workouts?|sessions?|rides?)\b|\bdouble\s*(?:day|session|training|workouts?)?\b|\b(?:extra|additional|another|nog\s+een)\s+(?:training|workout|session|ride|spin|rit|sessie)\b/i.test(lower);
+  return /\b(?:second|2nd|tweede)\s+(?:training|workout|session|ride|spin|run|swim|gym|strength|rit|sessie)\b|\b(?:add|schedule|plan|do)\s+(?:a\s+)?(?:second|2nd|another|extra|additional)\b|\b(?:two|2)\s+(?:trainings?|workouts?|sessions?|rides?)\b|\bdouble\s*(?:day|session|training|workouts?)?\b|\b(?:extra|additional|another|nog\s+een)\s+(?:training|workout|session|ride|spin|run|swim|gym|strength|rit|sessie)\b/i.test(lower);
+}
+
+export function isNonCyclingFocus(focusOrType?: string | null): boolean {
+  const lower = (focusOrType || '').toLowerCase();
+  if (!lower) return false;
+  return /(?:gym|strength|weights?|weight\s*training|kettlebell|squat|krachttraining|kracht|core|mobility|yoga|pilates|stretch|stabiliteit|romp|\brun\b|running|\bjog\b|jogging|hardlopen|\blopen\b|trail\s*run|brick|\bswim\b|swimming|\bpool\b|zwemmen|zwem)/i.test(lower);
 }
 
 export function detectWorkoutFocusType(text?: string | null): WorkoutFocusType | undefined {
   const lower = (text || '').toLowerCase();
   if (!lower) return undefined;
+  if (/(?:\bgym\b|strength|weights?|weight\s*training|resistance|kettlebell|squat|krachttraining|kracht)/.test(lower)) return 'strength';
+  if (/(?:mobility|core\s*(?:&|and)?\s*mobility|\bcore\b|yoga|pilates|stretch(?:ing)?|flexibility|stabiliteit|romp)/.test(lower)) return 'mobility';
+  if (/(?:\brun\b|running|\bjog\b|jogging|hardlopen|\blopen\b|trail\s*run|brick)/.test(lower)) return 'run';
+  if (/(?:\bswim\b|swimming|\bpool\b|zwemmen|\bzwem\b|open\s*water)/.test(lower)) return 'swim';
   if (/(?:vo2|v02|aerobic\s*capacity|norwegian|30\/30)/.test(lower)) return 'vo2';
   if (/(?:anaerobic|sprint|burst|micro|ronnestad|rønnestad|30\/15|neuromuscular)/.test(lower)) return 'anaerobic';
   if (/(?:threshold|over[\s/-]*under|lthr|lactate|\bftp\b)/.test(lower)) return 'threshold';
@@ -421,6 +435,80 @@ export function buildStructuredWorkoutForType(
     };
   }
 
+  if (workoutType === 'strength') {
+    const warmMins = Math.max(5, Math.round(safeMins * 0.16));
+    const coolMins = Math.max(5, Math.round(safeMins * 0.12));
+    const mainPool = Math.max(10, safeMins - warmMins - coolMins);
+    const compoundMins = Math.round(mainPool * 0.6);
+    const accessoryMins = Math.max(5, mainPool - compoundMins);
+    return {
+      focus: `Gym & Strength (${durLabel})`,
+      intensity: 'Medium',
+      load_target: Math.round(safeMins * 0.55),
+      why: 'Builds lower-body force production, core stability, and injury resilience.',
+      workout_steps: [
+        { duration: warmMins, target_pct: 0, target_watts: 0, label: `${warmMins}m Dynamic Mobility & Activation` },
+        { duration: compoundMins, target_pct: 0, target_watts: 0, label: `${compoundMins}m Compound Lower Body (Squats, Split Squats, RDL)` },
+        { duration: accessoryMins, target_pct: 0, target_watts: 0, label: `${accessoryMins}m Single-Leg Stability & Core Work` },
+        { duration: coolMins, target_pct: 0, target_watts: 0, label: `${coolMins}m Hip Mobility & Cool-down` }
+      ]
+    };
+  }
+
+  if (workoutType === 'mobility') {
+    const warmMins = Math.max(4, Math.round(safeMins * 0.15));
+    const coolMins = Math.max(4, Math.round(safeMins * 0.15));
+    const mainPool = Math.max(8, safeMins - warmMins - coolMins);
+    const coreMins = Math.round(mainPool * 0.55);
+    const mobMins = Math.max(4, mainPool - coreMins);
+    return {
+      focus: `Core & Mobility (${durLabel})`,
+      intensity: 'Easy',
+      load_target: Math.round(safeMins * 0.25),
+      why: 'Improves pelvic control, posture, and hip mobility while keeping fatigue low.',
+      workout_steps: [
+        { duration: warmMins, target_pct: 0, target_watts: 0, label: `${warmMins}m Breathing & Spine Activation` },
+        { duration: coreMins, target_pct: 0, target_watts: 0, label: `${coreMins}m Anti-Rotation Core & Glute Stability` },
+        { duration: mobMins, target_pct: 0, target_watts: 0, label: `${mobMins}m Hip Flexor & Thoracic Mobility Flow` },
+        { duration: coolMins, target_pct: 0, target_watts: 0, label: `${coolMins}m Guided Recovery Stretch` }
+      ]
+    };
+  }
+
+  if (workoutType === 'run') {
+    const warmMins = Math.max(5, Math.round(safeMins * 0.18));
+    const coolMins = Math.max(5, Math.round(safeMins * 0.15));
+    const mainMins = Math.max(8, safeMins - warmMins - coolMins);
+    return {
+      focus: `Aerobic Run (${durLabel})`,
+      intensity: safeMins >= 60 ? 'Medium' : 'Easy',
+      load_target: Math.round(safeMins * 0.85),
+      why: 'Cross-training aerobic run to boost cardiovascular fitness and bone density.',
+      workout_steps: [
+        { duration: warmMins, target_pct: 0, target_watts: 0, label: `${warmMins}m Easy Warm-up Jog (Zone 1-2 HR)` },
+        { duration: mainMins, target_pct: 0, target_watts: 0, label: `${mainMins}m Steady Aerobic Run (Zone 2 HR / Conversational Pace)` },
+        { duration: coolMins, target_pct: 0, target_watts: 0, label: `${coolMins}m Easy Cool-down Walk/Jog` }
+      ]
+    };
+  }
+
+  if (workoutType === 'swim') {
+    const warmMins = Math.max(5, Math.round(safeMins * 0.20));
+    const coolMins = Math.max(5, Math.round(safeMins * 0.15));
+    const mainMins = Math.max(8, safeMins - warmMins - coolMins);
+    return {
+      focus: `Aerobic Swim (${durLabel})`,
+      intensity: 'Easy',
+      load_target: Math.round(safeMins * 0.55),
+      why: 'Low-impact aerobic and upper-body recovery conditioning.',
+      workout_steps: [
+        { duration: warmMins, target_pct: 0, target_watts: 0, label: `${warmMins}m Easy Warm-up & Technique Drills` },
+        { duration: mainMins, target_pct: 0, target_watts: 0, label: `${mainMins}m Steady Aerobic Pull & Freestyle Sets` },
+        { duration: coolMins, target_pct: 0, target_watts: 0, label: `${coolMins}m Easy Choice Cool-down` }
+      ]
+    };
+  }
+
   // Default: endurance
   const intensity: 'Easy' | 'Medium' = safeMins >= 75 ? 'Medium' : 'Easy';
   const warmMins = Math.max(5, Math.round(safeMins * 0.15));
@@ -445,12 +533,15 @@ export function doesDayMatchWorkoutType(
   userFtp: number = 250
 ): boolean {
   if (!day || !Array.isArray(day.workout_steps) || day.workout_steps.length === 0) return false;
+  const detectedFocus = detectWorkoutFocusType(day.focus);
+  if (expectedType === 'strength' || expectedType === 'mobility' || expectedType === 'run' || expectedType === 'swim') {
+    return detectedFocus === expectedType;
+  }
   const ftp = userFtp > 0 ? userFtp : 250;
   const maxPct = day.workout_steps.reduce((mx, s) => {
     const pct = s.target_pct || (s.target_watts ? s.target_watts / ftp : 0);
     return Math.max(mx, pct);
   }, 0);
-  const detectedFocus = detectWorkoutFocusType(day.focus);
   if (detectedFocus && detectedFocus !== expectedType) return false;
 
   switch (expectedType) {
@@ -715,8 +806,44 @@ function parseSingleTextIntoScheduleMap(
         };
         matchedAny = true;
       }
+    } else if (!isMultiDaySchedule && !matchedAny) {
+      const strippedParens = trimmed.replace(/\([^)]*\)/g, ' ');
+      const standaloneDayRegex = new RegExp(`\\b(${aliasPattern})\\b`, 'i');
+      const workoutType = detectWorkoutFocusType(trimmed);
+      if (standaloneDayRegex.test(strippedParens) && workoutType) {
+        const existingRule = target.byWeekday[day];
+        target.byWeekday[day] = {
+          durationMins: existingRule && existingRule.durationMins > 0 ? existingRule.durationMins : (workoutType === 'strength' || workoutType === 'mobility' ? 45 : 60),
+          isRest: false,
+          workoutType,
+          preserveDuration: !(existingRule && existingRule.durationMins > 0)
+        };
+        matchedAny = true;
+      }
     }
   });
+
+  // 3. Fallback: if no day or relative spec was matched, but a workout type, duration, or replacement is mentioned, default to Today (refDateStr)
+  if (!matchedAny && !isMultiDaySchedule) {
+    const workoutType = detectWorkoutFocusType(trimmed);
+    const durMatch = trimmed.match(new RegExp(`\\b(${durationAtom})\\b`, 'i'));
+    const parsed = durMatch?.[1] ? parseDurationValueToMins(durMatch[1]) : null;
+    const isRest = /\b(rest|rust|off|day\s*off)\b/i.test(trimmed);
+
+    if (workoutType || parsed || isRest || /\b(replace|change|do|swap|make|gym|strength|run|swim|mobility)\b/i.test(trimmed)) {
+      const relToken = weekdayTokenFromIso(refDateStr);
+      const rule: ScheduleRule = {
+        durationMins: isRest ? 0 : (parsed && !parsed.isRest ? parsed.durationMins : (workoutType === 'strength' || workoutType === 'mobility' ? 45 : 60)),
+        isRest,
+        targetDateStr: refDateStr,
+        ...(workoutType && !isRest ? { workoutType } : {}),
+        preserveDuration: !parsed && !isRest
+      };
+      target.byDate[refDateStr] = rule;
+      target.byWeekday[relToken] = rule;
+      matchedAny = true;
+    }
+  }
 
   return matchedAny;
 }
@@ -1037,13 +1164,21 @@ export function harmonizeBriefingWithAvailability(
 
         const impliedExistingType = existingDay ? detectWorkoutFocusType(existingDay.focus) : undefined;
         const requiredType = rule.workoutType || impliedExistingType;
-        const existingMatchesRequiredType = requiredType
-          ? doesDayMatchWorkoutType(existingDay, requiredType, userFtp)
-          : true;
+        const existingMatchesRequiredType = rule.workoutType
+          ? (impliedExistingType === rule.workoutType || (rule.workoutType && isNonCyclingFocus(rule.workoutType) && isNonCyclingFocus(existingDay?.focus)))
+          : (requiredType ? doesDayMatchWorkoutType(existingDay, requiredType, userFtp) : true);
 
         if (hadWorkout && existingDay && existingMatchesRequiredType) {
           const oldDur = existingDay.duration_target || 60;
+          const isNonCyclingDay =
+            requiredType === 'strength' ||
+            requiredType === 'mobility' ||
+            requiredType === 'run' ||
+            requiredType === 'swim' ||
+            isNonCyclingFocus(existingDay.focus);
+
           const isWorkStep = (s: any) => {
+            if (isNonCyclingDay) return false;
             const pct = s.target_pct || (s.target_watts && userFtp ? s.target_watts / userFtp : 0);
             if (pct > 0.75) return true;
             const label = (s.label || '').toLowerCase();
@@ -1063,6 +1198,7 @@ export function harmonizeBriefingWithAvailability(
                 const newDur = Math.max(1, Math.round(step.duration * fillerScale));
                 return {
                   ...step,
+                  ...(isNonCyclingDay ? { target_pct: 0, target_watts: 0 } : {}),
                   duration: newDur,
                   label: step.label ? step.label.replace(/^\d+m\s*/, `${newDur}m `) : `${newDur}m Step`
                 };
@@ -1073,6 +1209,7 @@ export function harmonizeBriefingWithAvailability(
                 const newDur = Math.max(1, Math.round(step.duration * scale));
                 return {
                   ...step,
+                  ...(isNonCyclingDay ? { target_pct: 0, target_watts: 0 } : {}),
                   duration: newDur,
                   label: step.label ? step.label.replace(/^\d+m\s*/, `${newDur}m `) : `${newDur}m Step`
                 };

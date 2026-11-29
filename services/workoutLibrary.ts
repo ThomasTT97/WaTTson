@@ -560,6 +560,10 @@ export const matchWorkoutToLibrary = (focus: string, duration: number, intensity
     return null;
   }
 
+  if (/(?:gym|strength|weight|kettlebell|squat|core|mobility|yoga|pilates|stretch|kracht)/i.test(normalizedFocus)) {
+    return null;
+  }
+
   // Determine sport from focus
   let targetSport: LibraryWorkout['sport'] = 'Cycling';
   if (normalizedFocus.includes('run') || normalizedFocus.includes('jog') || normalizedFocus.includes('brick')) {

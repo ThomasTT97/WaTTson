@@ -8,6 +8,7 @@ export const formatDuration = (mins: number) => {
 
 export type TrainingMode = 'cycling' | 'triathlon' | 'running';
 export type TrainingMethodology = 'polarized' | 'pyramidal' | 'norwegian';
+export type SupplementaryDiscipline = 'strength' | 'running' | 'swimming' | 'cycling' | 'mobility';
 
 export interface ThreeMonthReview {
   status: 'on_track' | 'needs_adjustment' | 'off_target';

@@ -33,6 +33,7 @@ import {
   AnnualPowerCurve,
   TrainingMode,
   TrainingMethodology,
+  SupplementaryDiscipline,
   ThreeMonthReview,
   formatDuration
 } from "../types";
@@ -59,6 +60,7 @@ import {
   parseBriefingDayDate,
   detectWorkoutFocusType,
   buildStructuredWorkoutForType,
+  isNonCyclingFocus,
   WorkoutFocusType
 } from "./directiveService";
 
@@ -631,7 +633,8 @@ export const getDailySuggestion = async (
   forTomorrow: boolean = false, 
   ftp?: number,
   methodology?: TrainingMethodology,
-  trainingMode: TrainingMode = 'cycling'
+  trainingMode: TrainingMode = 'cycling',
+  supplementaryDisciplines: SupplementaryDiscipline[] = []
 ): Promise<DailySuggestion> => {
   const targetDate = new Date();
   if (forTomorrow) targetDate.setDate(targetDate.getDate() + 1);
@@ -642,7 +645,8 @@ export const getDailySuggestion = async (
   const targetDayShort = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][targetDate.getDay()];
   const targetRule = targetSchedMap ? (targetSchedMap.byDate[targetStr] || targetSchedMap.byWeekday[targetDayShort] || null) : null;
   const schedKeySuffix = targetRule ? (targetRule.isRest ? 'rest' : `${targetRule.durationMins}m`) : 'auto';
-  const cacheKey = `wattson_suggestion_${targetStr}_${userGoal || 'default'}_${methodology || 'polarized'}_${trainingMode}_${schedKeySuffix}`;
+  const suppKeySuffix = supplementaryDisciplines.length > 0 ? [...supplementaryDisciplines].sort().join(',') : 'none';
+  const cacheKey = `wattson_suggestion_${targetStr}_${userGoal || 'default'}_${methodology || 'polarized'}_${trainingMode}_${suppKeySuffix}_${schedKeySuffix}`;
   const cached = getCache(cacheKey);
   if (cached) return cached;
 
@@ -692,7 +696,8 @@ export const getDailySuggestion = async (
     hrStatsText: "",
     methodology,
     yesterdayRestContext,
-    trainingMode
+    trainingMode,
+    supplementaryDisciplines
   });
 
   const response = await callGemini({
@@ -1073,8 +1078,40 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
     };
 
     if (!isRest && !isCommute && !day.manualOverride) {
-      const matched = matchWorkoutToLibrary(currentDay.focus || '', targetDuration, currentDay.intensity || 'Medium');
       const requestedType = customRule?.workoutType || detectWorkoutFocusType(currentDay.focus);
+      const isNonCycling = isNonCyclingFocus(currentDay.focus) || requestedType === 'strength' || requestedType === 'mobility' || requestedType === 'run' || requestedType === 'swim';
+
+      if (isNonCycling) {
+        if (currentDay.workout_steps && currentDay.workout_steps.length > 0 && (!customRule?.workoutType || detectWorkoutFocusType(currentDay.focus) === customRule.workoutType)) {
+          const cleanSteps = currentDay.workout_steps.map(s => ({
+            ...s,
+            target_watts: 0,
+            target_pct: 0
+          }));
+          return {
+            ...currentDay,
+            workout_steps: cleanSteps
+          };
+        }
+        const fallbackNonCycling: WorkoutFocusType =
+          requestedType === 'strength' || requestedType === 'mobility' || requestedType === 'run' || requestedType === 'swim'
+            ? requestedType
+            : 'strength';
+        const built = buildStructuredWorkoutForType(fallbackNonCycling, targetDuration, ftp);
+        return {
+          ...currentDay,
+          focus: currentDay.focus && detectWorkoutFocusType(currentDay.focus) === fallbackNonCycling
+            ? currentDay.focus
+            : built.focus,
+          intensity: built.intensity,
+          workout_steps: built.workout_steps,
+          duration_target: targetDuration,
+          load_target: currentDay.load_target || built.load_target,
+          why: currentDay.why || built.why
+        };
+      }
+
+      const matched = matchWorkoutToLibrary(currentDay.focus || '', targetDuration, currentDay.intensity || 'Medium');
       const matchedType = matched ? detectWorkoutFocusType(`${matched.category} ${matched.title}`) : undefined;
       const matchedCompatible = matched && (!requestedType || !matchedType || requestedType === matchedType);
 
@@ -1156,7 +1193,9 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
     }
     
     if (currentDay.workout_steps && currentDay.workout_steps.length > 0) {
-      const sanitizedSteps = sanitizeWorkoutSteps(currentDay.workout_steps, ftp);
+      const sanitizedSteps = isNonCyclingFocus(currentDay.focus)
+        ? currentDay.workout_steps.map(s => ({ ...s, target_watts: 0, target_pct: 0 }))
+        : sanitizeWorkoutSteps(currentDay.workout_steps, ftp);
       const computedDuration = sanitizedSteps ? sanitizedSteps.reduce((sum, s) => sum + s.duration, 0) : currentDay.duration_target;
       return {
         ...currentDay,
@@ -1357,7 +1396,8 @@ export const getWeeklyBriefing = async (
   trainingMode: TrainingMode = 'cycling',
   weekIndex?: number,
   methodology?: TrainingMethodology,
-  existingBriefing?: WeeklyBriefing | null
+  existingBriefing?: WeeklyBriefing | null,
+  supplementaryDisciplines: SupplementaryDiscipline[] = []
 ): Promise<WeeklyBriefing> => {
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -1381,7 +1421,8 @@ export const getWeeklyBriefing = async (
     return Math.abs(hash).toString(36);
   };
 
-  const cacheKey = `wattson_weekly_v4_${todayStr}_${userGoal || 'default'}_${planMode}_${trainingMode}_${methodology || 'polarized'}_${weekIndex || 'all'}_${contextHash ? safeHash(contextHash) : 'no-ctx'}`;
+  const suppHash = supplementaryDisciplines.length > 0 ? [...supplementaryDisciplines].sort().join(',') : 'none';
+  const cacheKey = `wattson_weekly_v4_${todayStr}_${userGoal || 'default'}_${planMode}_${trainingMode}_${suppHash}_${methodology || 'polarized'}_${weekIndex || 'all'}_${contextHash ? safeHash(contextHash) : 'no-ctx'}`;
   
   if (!force) {
     const cached = getCache(cacheKey);
@@ -1520,6 +1561,7 @@ export const getWeeklyBriefing = async (
     hasPowerOnMostRides,
     hrStatsText,
     trainingMode,
+    supplementaryDisciplines,
     methodology,
     existingPlanSummary: existingPlanSummary || undefined,
     recentTrainingSummary,
@@ -1595,6 +1637,8 @@ export const sendChatMessage = async (
     suggestion?: DailySuggestion | null;
     planContext?: string | null;
     ftp?: number;
+    trainingMode?: TrainingMode;
+    supplementaryDisciplines?: SupplementaryDiscipline[];
   },
   onChunk?: (chunk: string) => void,
   signal?: AbortSignal
@@ -2238,7 +2282,9 @@ POWER MILESTONES & SPIKES:
     pastDaysDetailedTimeline,
     yesterdayRestContext,
     annualTrainingHistoryTable,
-    ftp: context.ftp
+    ftp: context.ftp,
+    trainingMode: context.trainingMode,
+    supplementaryDisciplines: context.supplementaryDisciplines
   });
 
   // Keep recent 24 non-empty messages and annotate turns from earlier calendar days so old dates never bleed into today

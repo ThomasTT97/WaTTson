@@ -831,13 +831,15 @@ interface VisualProfileChartProps {
   steps: any[];
   currentFtp?: number;
   originalFtp?: number;
+  isNonCycling?: boolean;
 }
 
-export const VisualProfileChart: React.FC<VisualProfileChartProps> = ({ steps, currentFtp, originalFtp }) => {
+export const VisualProfileChart: React.FC<VisualProfileChartProps> = ({ steps, currentFtp, originalFtp, isNonCycling }) => {
   if (!steps || steps.length === 0) return null;
   const effFtp = currentFtp || 250;
   const baseFtp = originalFtp || 250;
   const totalWorkoutDur = steps.reduce((sum, s) => sum + (s.duration || 0), 0) || 1;
+  const allZeroPower = Boolean(isNonCycling) || steps.every(s => (!s.target_pct || s.target_pct <= 0) && (!s.target_watts || s.target_watts <= 0));
 
   return (
     <div className="space-y-1.5 text-left w-full">
@@ -849,7 +851,7 @@ export const VisualProfileChart: React.FC<VisualProfileChartProps> = ({ steps, c
           <span className="text-[8.5px] font-medium text-slate-500 uppercase tracking-wider">
             {totalWorkoutDur}m
           </span>
-          {currentFtp && (
+          {currentFtp && !allZeroPower && (
             <span className="text-[8.5px] font-bold text-slate-400 uppercase tracking-wider">
               FTP: {currentFtp}W
             </span>
@@ -858,16 +860,26 @@ export const VisualProfileChart: React.FC<VisualProfileChartProps> = ({ steps, c
       </div>
       <div className="w-full bg-[#06080e] border border-white/[0.06] rounded-xl p-2.5 flex items-end h-14 gap-[2px] relative overflow-hidden">
         {/* Subtle FTP 100% threshold reference line */}
-        <div 
-          className="absolute left-2.5 right-2.5 border-b border-dashed border-white/10 pointer-events-none z-10"
-          style={{ bottom: `${Math.max(12, Math.min(100, ((1.0 - 0.40) / (1.35 - 0.40)) * 85 + 15))}%` }}
-        />
+        {!allZeroPower && (
+          <div 
+            className="absolute left-2.5 right-2.5 border-b border-dashed border-white/10 pointer-events-none z-10"
+            style={{ bottom: `${Math.max(12, Math.min(100, ((1.0 - 0.40) / (1.35 - 0.40)) * 85 + 15))}%` }}
+          />
+        )}
 
         {steps.map((step, idx) => {
           const widthPct = (step.duration / totalWorkoutDur) * 100;
           const minPct = 0.40;
           const maxPct = 1.35;
-          const targetPct = step.target_pct || (step.target_watts ? step.target_watts / baseFtp : 0.65);
+          const lowerLabel = (step.label || '').toLowerCase();
+          const inferredNonCyclingPct = /warm|cool|stretch|mobility|easy|recovery|walk/i.test(lowerLabel)
+            ? 0.50
+            : /interval|threshold|tempo|compound|squat|rdl|sprint/i.test(lowerLabel)
+              ? 0.85
+              : 0.68;
+          const targetPct = allZeroPower
+            ? inferredNonCyclingPct
+            : (step.target_pct || (step.target_watts ? step.target_watts / baseFtp : 0.65));
           const watts = Math.round(targetPct * effFtp);
           const heightPct = Math.max(14, Math.min(100, ((targetPct - minPct) / (maxPct - minPct)) * 85 + 15));
           
@@ -891,7 +903,7 @@ export const VisualProfileChart: React.FC<VisualProfileChartProps> = ({ steps, c
               key={idx} 
               style={{ width: `${widthPct}%`, height: `${heightPct}%` }}
               className={`rounded-[1.5px] transition-all relative group/bar ${colorClass} hover:brightness-125`}
-              title={`${step.label || 'Step'} (${step.duration}m @ ${watts}W • ${Math.round(targetPct * 100)}% FTP)`}
+              title={allZeroPower ? `${step.label || 'Step'} (${step.duration}m)` : `${step.label || 'Step'} (${step.duration}m @ ${watts}W • ${Math.round(targetPct * 100)}% FTP)`}
             />
           );
         })}
@@ -908,8 +920,15 @@ export const calculateWorkoutAverageWatts = (
 ): number | null => {
   const effFtp = currentFtp || 250;
   const baseFtp = originalFtp || effFtp;
+  const focusLower = (fallbackTarget?.focus || '').toLowerCase();
+  if (/(?:gym|strength|weight|core|mobility|yoga|pilates|stretch|\brun\b|running|\bswim\b|swimming|kracht)/i.test(focusLower)) {
+    return null;
+  }
 
   if (steps && steps.length > 0) {
+    const allExplicitZero = steps.every(s => s.target_watts === 0 && (s.target_pct === 0 || s.target_pct === undefined));
+    if (allExplicitZero) return null;
+
     let totalWattDuration = 0;
     let totalDuration = 0;
 
