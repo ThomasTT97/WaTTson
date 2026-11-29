@@ -81,9 +81,9 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
 
   const handleTouchEnd = () => {
     setIsSwiping(false);
-    if (swipeOffset < -60) {
+    if (swipeOffset < -50) {
       if (onRemove) onRemove(day);
-    } else if (swipeOffset > 60) {
+    } else if (swipeOffset > 50) {
       if (onReplace) onReplace(day);
     }
     setSwipeOffset(0);
@@ -207,14 +207,16 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
   return (
     <div className="relative overflow-hidden rounded-2xl select-none my-1">
       {/* Background Indicator Layer */}
-      <div className="absolute inset-0 flex items-center justify-between px-4 z-0 rounded-2xl bg-[#080b11]">
-        <div className={`flex items-center gap-1.5 text-blue-400 text-xs font-semibold transition-opacity ${swipeOffset > 15 ? 'opacity-100' : 'opacity-0'}`}>
-          <RefreshCw size={14} />
-          <span>Replace</span>
+      <div className={`absolute inset-0 flex items-center justify-between px-5 z-0 rounded-2xl transition-colors ${
+        swipeOffset > 15 ? 'bg-blue-600/30 border border-blue-500/40' : swipeOffset < -15 ? 'bg-red-600/30 border border-red-500/40' : 'bg-[#080b11]'
+      }`}>
+        <div className={`flex items-center gap-2 text-blue-300 text-xs font-bold transition-all ${swipeOffset > 25 ? 'opacity-100 scale-100' : 'opacity-0 scale-90'}`}>
+          <RefreshCw size={16} />
+          <span>Replace Workout</span>
         </div>
-        <div className={`flex items-center gap-1.5 text-red-400 text-xs font-semibold transition-opacity ${swipeOffset < -15 ? 'opacity-100' : 'opacity-0'}`}>
-          <span>Remove</span>
-          <Trash2 size={14} />
+        <div className={`flex items-center gap-2 text-red-300 text-xs font-bold transition-all ${swipeOffset < -25 ? 'opacity-100 scale-100' : 'opacity-0 scale-90'}`}>
+          <span>Remove / Rest</span>
+          <Trash2 size={16} />
         </div>
       </div>
 
