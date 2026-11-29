@@ -130,6 +130,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     setShowScrollBottomBtn(!nearBottom && el.scrollHeight > el.clientHeight + 100);
   }, []);
 
+  const isNearBottomRef = useRef<boolean>(true);
+  useEffect(() => {
+    isNearBottomRef.current = isNearBottom;
+  }, [isNearBottom]);
+
   // Smooth progressive text reveal loop
   const startSmoothTyping = useCallback((onComplete: () => void) => {
     onTypingCompleteRef.current = onComplete;
@@ -159,7 +164,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           return copy;
         });
 
-        if (isNearBottom) {
+        if (isNearBottomRef.current) {
           scrollToBottom(false);
         }
 
@@ -183,7 +188,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       cancelAnimationFrame(animationFrameRef.current);
     }
     animationFrameRef.current = requestAnimationFrame(tick);
-  }, [isNearBottom, scrollToBottom, setMessages]);
+  }, [scrollToBottom, setMessages]);
 
   useEffect(() => {
     return () => {
@@ -256,21 +261,25 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
     }
-    const flushedText = targetTextRef.current;
-    if (flushedText) {
-      setMessages(prev => {
-        if (prev.length === 0) return prev;
-        const copy = [...prev];
-        const lastIdx = copy.length - 1;
-        if (copy[lastIdx].role === 'model') {
+    onTypingCompleteRef.current = null;
+    const flushedText = targetTextRef.current.trim();
+    setMessages(prev => {
+      if (prev.length === 0) return prev;
+      const copy = [...prev];
+      const lastIdx = copy.length - 1;
+      if (copy[lastIdx].role === 'model') {
+        if (flushedText) {
           copy[lastIdx] = {
             ...copy[lastIdx],
-            text: flushedText
+            text: targetTextRef.current
           };
+        } else {
+          // Avoid leaving an empty ghost bubble if user stopped before first token
+          copy.pop();
         }
-        return copy;
-      });
-    }
+      }
+      return copy;
+    });
     setIsChatLoading(false);
     setStreamingMessageId(null);
   };
@@ -291,7 +300,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       id: `msg_${Date.now()}` 
     };
 
-    setMessages(prev => [...prev, userMsg, emptyModelMsg]);
+    const baseMessages = messages.filter(m => m.text && m.text.trim().length > 0);
+    setMessages([...baseMessages, userMsg, emptyModelMsg]);
     setChatInput('');
     if (chatInputRef.current) {
       chatInputRef.current.style.height = 'auto';
@@ -310,17 +320,32 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     abortControllerRef.current = controller;
 
     const safetyTimeout = setTimeout(() => {
-      setIsChatLoading(false);
-      setStreamingMessageId(null);
-      isStreamCompleteRef.current = true;
-      if (!targetTextRef.current) {
+      if (!targetTextRef.current.trim()) {
         targetTextRef.current = "I apologize, but the request timed out. Please try asking again.";
+      }
+      isStreamCompleteRef.current = true;
+      if (!animationFrameRef.current) {
+        const finalTxt = targetTextRef.current;
+        setMessages(prev => {
+          if (prev.length === 0) return prev;
+          const copy = [...prev];
+          const lastIdx = copy.length - 1;
+          if (copy[lastIdx].role === 'model') {
+            copy[lastIdx] = { ...copy[lastIdx], text: finalTxt };
+          }
+          return copy;
+        });
+        setIsChatLoading(false);
+        setStreamingMessageId(null);
       }
     }, 50000);
 
     startSmoothTyping(() => {
       clearTimeout(safetyTimeout);
-      const fullText = targetTextRef.current;
+      const rawText = targetTextRef.current;
+      const fullText = rawText.trim().length > 0
+        ? rawText
+        : "I'm sorry, I couldn't generate a reply just now. Please try asking again.";
       const lowerText = fullText.toLowerCase();
       const tagMarker = '[update_plan:';
       const planUpdateIdx = lowerText.indexOf(tagMarker);
@@ -335,28 +360,43 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
         }
       }
 
+      let syncedMessages: ChatMessage[] | null = null;
+      setMessages(currentMsgs => {
+        const copy = [...currentMsgs];
+        const lastIdx = copy.length - 1;
+        if (lastIdx >= 0 && copy[lastIdx].role === 'model') {
+          copy[lastIdx] = {
+            ...copy[lastIdx],
+            text: fullText
+          };
+        }
+        syncedMessages = copy.slice(-50);
+        return copy;
+      });
+
       setIsChatLoading(false);
       setStreamingMessageId(null);
 
-      setMessages(currentMsgs => {
+      setTimeout(() => {
+        if (!syncedMessages) return;
+        const serialized = JSON.stringify(syncedMessages);
         const key = getChatStorageKey(activeUid);
-        safeSetItem(key, JSON.stringify(currentMsgs.slice(-50)));
+        safeSetItem(key, serialized);
         if (!activeUid) {
-          safeSetItem('wattson_chat_history', JSON.stringify(currentMsgs.slice(-50)));
+          safeSetItem('wattson_chat_history', serialized);
         }
         if (currentUser) {
           saveUserCloudProfile(currentUser.uid, {
-            chatHistoryJson: JSON.stringify(currentMsgs.slice(-50))
+            chatHistoryJson: serialized
           }).catch(console.error);
         }
-        return currentMsgs;
-      });
+      }, 0);
     });
 
     try {
       let accumulatedRaw = '';
       await streamChatMessage(
-        messages,
+        baseMessages,
         text.trim(),
         {
           goal: userGoal,
@@ -376,6 +416,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
         },
         controller.signal
       );
+      if (!accumulatedRaw.trim()) {
+        targetTextRef.current = "I'm sorry, I couldn't generate a reply just now. Please try asking again.";
+      }
       isStreamCompleteRef.current = true;
     } catch (err: any) {
       if (controller.signal.aborted) {
@@ -386,7 +429,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       }
       console.error("Coaching stream error:", err);
       const msg = err?.message || "";
-      if (msg.includes("Settings > Secrets") || msg.includes("API key") || msg.includes("API_KEY_INVALID") || msg.includes("quota exceeded")) {
+      const errStatus = err?.status;
+      if (msg.includes("Settings > Secrets") || msg.includes("API key") || msg.includes("API_KEY_INVALID")) {
         const queryLower = text.trim().toLowerCase();
         const isTodayQuery = queryLower.includes('today') || queryLower.includes('do now') || queryLower.includes('workout') || queryLower.includes('ride') || queryLower.includes('training') || queryLower.includes('plan');
 
@@ -415,6 +459,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           `2. Go to **Secrets**.\n` +
           `3. Under **GEMINI_API_KEY**, select or enter a valid Gemini API key from your Google account.\n` +
           `4. Once saved, waTTson will immediately reconnect for dynamic coaching adjustments!`;
+      } else if (errStatus === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(msg)) {
+        targetTextRef.current = "waTTson is handling a lot of coaching requests right now—please wait a few seconds and ask again.";
       } else {
         targetTextRef.current = "I apologize, but I encountered a momentary connection interruption. Please ask your question again or clarify.";
       }
@@ -670,11 +716,15 @@ const ChatMessageItem: React.FC<{
                 </div>
                 <span className="text-[10px] text-slate-500 font-medium">Analyzing power files...</span>
               </div>
-            ) : (
+            ) : mainBody ? (
               <div className="text-[12px] leading-[1.6] break-words overflow-hidden">
                 <FormattedCoachText text={mainBody} isStreaming={isCurrentlyStreaming} />
               </div>
-            )}
+            ) : !directiveFound && !systemNote ? (
+              <p className="text-[12px] text-slate-400 italic leading-relaxed">
+                Response could not be displayed. Please try asking again.
+              </p>
+            ) : null}
 
             {/* Directive Card */}
             {directiveFound && (

@@ -4,6 +4,7 @@ export interface PlanDirective {
   id: string;
   text: string;
   requestedAt: string; // ISO date string "YYYY-MM-DD" e.g. "2026-08-09"
+  createdAt?: number;  // Epoch ms when directive was created
 }
 
 export function getTodayDateString(): string {
@@ -25,6 +26,7 @@ export function parsePlanDirectives(rawContext: string | null | undefined): Plan
           id: item.id || `dir_${idx}_${Date.now()}`,
           text: typeof item === 'string' ? item : item.text || '',
           requestedAt: item.requestedAt || getTodayDateString(),
+          ...(typeof item?.createdAt === 'number' ? { createdAt: item.createdAt } : {}),
         })).filter(d => d.text.trim().length > 0);
       }
     } catch {
@@ -161,11 +163,21 @@ export interface ScheduleRule {
   targetDateStr?: string;
   workoutType?: WorkoutFocusType;
   preserveDuration?: boolean;
+  isSecondSession?: boolean;
+  addedAt?: number;
 }
 
 export interface DetailedScheduleMap {
   byWeekday: Record<string, ScheduleRule>;
   byDate: Record<string, ScheduleRule>;
+  additionalByWeekday?: Record<string, ScheduleRule[]>;
+  additionalByDate?: Record<string, ScheduleRule[]>;
+}
+
+export function isSecondSessionDirective(text?: string | null): boolean {
+  const lower = (text || '').toLowerCase();
+  if (!lower) return false;
+  return /\b(?:second|2nd|tweede)\s+(?:training|workout|session|ride|spin|run|swim|rit|sessie)\b|\b(?:add|schedule|plan|do)\s+(?:a\s+)?(?:second|2nd|another|extra|additional)\b|\b(?:two|2)\s+(?:trainings?|workouts?|sessions?|rides?)\b|\bdouble\s*(?:day|session|training|workouts?)?\b|\b(?:extra|additional|another|nog\s+een)\s+(?:training|workout|session|ride|spin|rit|sessie)\b/i.test(lower);
 }
 
 export function detectWorkoutFocusType(text?: string | null): WorkoutFocusType | undefined {
@@ -513,9 +525,12 @@ function parseDurationValueToMins(rawVal: string): { durationMins: number; isRes
 function parseSingleTextIntoScheduleMap(
   text: string,
   refDateStr: string,
-  target: DetailedScheduleMap
+  target: DetailedScheduleMap,
+  createdAt?: number
 ): boolean {
   if (!text || !text.trim()) return false;
+  if (!target.additionalByWeekday) target.additionalByWeekday = {};
+  if (!target.additionalByDate) target.additionalByDate = {};
   let matchedAny = false;
   const trimmed = text.trim();
   const isMultiDaySchedule =
@@ -523,6 +538,27 @@ function parseSingleTextIntoScheduleMap(
     WEEKDAYS_SHORT.filter((short, idx) =>
       new RegExp(`\\b(${short}|${WEEKDAYS[idx]})\\b`, 'i').test(trimmed)
     ).length >= 2;
+  const isSecondReq = !isMultiDaySchedule && isSecondSessionDirective(trimmed);
+
+  // If this directive requests a 2nd session, isolate the new workout's clause (e.g., after ":" or after "second/extra/another")
+  // so an earlier completed ride's duration ("already completed 1h ride, add a second 45m recovery spin") isn't mistakenly parsed.
+  const extractSecondSessionSnippet = (raw: string): string => {
+    const colonIdx = raw.indexOf(':');
+    if (colonIdx !== -1 && colonIdx < raw.length - 2) {
+      const afterColon = raw.slice(colonIdx + 1).trim();
+      if (/\d/.test(afterColon) || detectWorkoutFocusType(afterColon)) {
+        return afterColon;
+      }
+    }
+    const kwMatch = raw.match(/\b(?:second|2nd|tweede|extra|additional|another|nog\s+een)\b/i);
+    if (kwMatch && typeof kwMatch.index === 'number') {
+      const afterKw = raw.slice(kwMatch.index).trim();
+      if (/\d/.test(afterKw) || detectWorkoutFocusType(afterKw)) {
+        return afterKw;
+      }
+    }
+    return raw.replace(/\b(?:already\s+)?(?:completed|did|rode|finished)\s+(?:a\s+)?[^,;.]*/gi, '').trim() || raw;
+  };
 
   const dayAliases: Record<string, string[]> = {
     mon: ['mon', 'monday', 'ma', 'maandag'],
@@ -549,6 +585,28 @@ function parseSingleTextIntoScheduleMap(
     const relToken = weekdayTokenFromIso(relDateStr);
     const hasRelMention = new RegExp(`\\b(?:${rel.pattern})\\b`, 'i').test(trimmed);
     if (!hasRelMention) continue;
+
+    if (isSecondReq) {
+      const snippet = extractSecondSessionSnippet(trimmed);
+      const durRegex = new RegExp(`\\b(${durationAtom})\\b`, 'i');
+      const durMatch = snippet.match(durRegex) || trimmed.match(durRegex);
+      const parsed = durMatch?.[1] ? parseDurationValueToMins(durMatch[1]) : null;
+      const workoutType = detectWorkoutFocusType(snippet) || detectWorkoutFocusType(trimmed);
+
+      const rule: ScheduleRule = {
+        durationMins: parsed && !parsed.isRest ? parsed.durationMins : 45,
+        isRest: false,
+        targetDateStr: relDateStr,
+        workoutType: workoutType || 'recovery',
+        preserveDuration: !parsed,
+        isSecondSession: true,
+        addedAt: createdAt
+      };
+      target.additionalByDate![relDateStr] = [rule];
+      target.additionalByWeekday![relToken] = [rule];
+      matchedAny = true;
+      continue;
+    }
 
     // Format A: "Today: Rest", "Today (Mon): 1h", "Today (Monday, Nov 23): 60m VO2 Max"
     const colonRegex = new RegExp(`(?:^|[\\s,;])(?:${rel.pattern})(?:\\s*\\([^)]*\\))?\\s*[:=\\-]\\s*(${durationAtom})\\b`, 'i');
@@ -602,6 +660,29 @@ function parseSingleTextIntoScheduleMap(
   dayTokens.forEach(day => {
     const aliasPattern = dayAliases[day].join('|');
 
+    if (isSecondReq && !matchedAny && new RegExp(`\\b(${aliasPattern})\\b`, 'i').test(trimmed)) {
+      const snippet = extractSecondSessionSnippet(trimmed);
+      const durMatch = snippet.match(new RegExp(`\\b(${durationAtom})\\b`, 'i')) || trimmed.match(new RegExp(`\\b(${durationAtom})\\b`, 'i'));
+      const parsed = durMatch?.[1] ? parseDurationValueToMins(durMatch[1]) : null;
+      const workoutType = detectWorkoutFocusType(snippet) || detectWorkoutFocusType(trimmed);
+      const explicitIso = extractExplicitDate(trimmed.toLowerCase(), refDateStr);
+      const rule: ScheduleRule = {
+        durationMins: parsed && !parsed.isRest ? parsed.durationMins : 45,
+        isRest: false,
+        ...(explicitIso ? { targetDateStr: explicitIso } : {}),
+        workoutType: workoutType || 'recovery',
+        preserveDuration: !parsed,
+        isSecondSession: true,
+        addedAt: createdAt
+      };
+      target.additionalByWeekday![day] = [rule];
+      if (explicitIso) {
+        target.additionalByDate![explicitIso] = [rule];
+      }
+      matchedAny = true;
+      return;
+    }
+
     // Colon/equals or direct follow: "MON: 1h", "Monday (Nov 23): Rest", "Tue 90m"
     const directRegex = new RegExp(`(?:^|[\\s,;])(${aliasPattern})(?:\\s*\\([^)]*\\))?\\s*(?::|=|\\s)\\s*(${durationAtom})\\b`, 'i');
     // Verb phrasing: "make/set/schedule/change Monday (as/to/for) (a) Rest day / 1h"
@@ -650,7 +731,9 @@ export function parseDetailedScheduleFromDirective(
 ): DetailedScheduleMap | null {
   const result: DetailedScheduleMap = {
     byWeekday: {},
-    byDate: {}
+    byDate: {},
+    additionalByWeekday: {},
+    additionalByDate: {}
   };
 
   const loadFromLocalStorage = (): DetailedScheduleMap | null => {
@@ -734,19 +817,27 @@ export function parseDetailedScheduleFromDirective(
               // New weekly schedule resets earlier weekday rules before layering subsequent tweaks
               result.byWeekday = {};
               result.byDate = {};
+              result.additionalByWeekday = {};
+              result.additionalByDate = {};
               hasWeeklyScheduleInDirectives = true;
             }
-            parseSingleTextIntoScheduleMap(dir.text, refDate, result);
+            parseSingleTextIntoScheduleMap(dir.text, refDate, result, dir.createdAt);
           }
 
-          if (Object.keys(result.byWeekday).length > 0 || Object.keys(result.byDate).length > 0) {
+          const hasAdditional =
+            Object.keys(result.additionalByDate || {}).length > 0 ||
+            Object.keys(result.additionalByWeekday || {}).length > 0;
+
+          if (Object.keys(result.byWeekday).length > 0 || Object.keys(result.byDate).length > 0 || hasAdditional) {
             // If no weekly schedule directive existed in planContext, seed missing days from localStorage availability ONLY for days not overridden
             if (!hasWeeklyScheduleInDirectives) {
               const fallback = loadFromLocalStorage();
               if (fallback) {
                 return {
                   byWeekday: { ...fallback.byWeekday, ...result.byWeekday },
-                  byDate: { ...fallback.byDate, ...result.byDate }
+                  byDate: { ...fallback.byDate, ...result.byDate },
+                  additionalByWeekday: result.additionalByWeekday,
+                  additionalByDate: result.additionalByDate
                 };
               }
             }
@@ -864,8 +955,12 @@ export function harmonizeBriefingWithAvailability(
 
   const existingDays = base.days || [];
 
-  // If no custom schedule is set anywhere, return base unchanged
-  if (!detailed || (Object.keys(detailed.byWeekday).length === 0 && Object.keys(detailed.byDate).length === 0)) {
+  const hasAdditionalRules =
+    Object.keys(detailed?.additionalByWeekday || {}).length > 0 ||
+    Object.keys(detailed?.additionalByDate || {}).length > 0;
+
+  // If no custom schedule or additional session is set anywhere, return base unchanged
+  if (!detailed || (Object.keys(detailed.byWeekday).length === 0 && Object.keys(detailed.byDate).length === 0 && !hasAdditionalRules)) {
     return base;
   }
 
@@ -880,36 +975,47 @@ export function harmonizeBriefingWithAvailability(
     const dayName = `${weekdayShort} (${monthDay})`;
     const token = normalizeWeekdayToken(weekdayShort);
     const rule = detailed.byDate[targetIso] || (token ? detailed.byWeekday[token] : null) || null;
+    const extraRules = (detailed.additionalByDate?.[targetIso] || (token ? detailed.additionalByWeekday?.[token] : undefined) || []);
 
-    const existingDayByExactDate = existingDays.find(d => {
+    const matchingExistingByDate = existingDays.filter(d => {
       const parsed = parseBriefingDayDate(d.day, today);
       return parsed &&
         parsed.getFullYear() === targetDate.getFullYear() &&
         parsed.getMonth() === targetDate.getMonth() &&
         parsed.getDate() === targetDate.getDate();
     });
-    const existingDayTodayLabel = i === 0
-      ? existingDays.find(d => /\btoday\b/i.test(d.day || ''))
-      : undefined;
-    const existingDayByWeekdayInWeek1 = existingDays.find(d => {
+    const matchingExistingTodayLabel = i === 0
+      ? existingDays.filter(d => /\btoday\b/i.test(d.day || ''))
+      : [];
+    const matchingExistingByWeekdayInWeek1 = existingDays.filter(d => {
       if (normalizeWeekdayToken(d.day) !== token) return false;
       const parsed = parseBriefingDayDate(d.day, today);
       return !parsed || (parsed >= today && parsed < week2Start);
     });
-    const existingDay = existingDayByExactDate ||
-      existingDayTodayLabel ||
-      existingDayByWeekdayInWeek1 ||
-      (!anyExistingHasDate ? existingDays[i] : undefined);
+
+    const matchingExistingForDay = matchingExistingByDate.length > 0
+      ? matchingExistingByDate
+      : matchingExistingTodayLabel.length > 0
+        ? matchingExistingTodayLabel
+        : matchingExistingByWeekdayInWeek1.length > 0
+          ? matchingExistingByWeekdayInWeek1
+          : (!anyExistingHasDate && existingDays[i] ? [existingDays[i]] : []);
+
+    const primaryExistingCandidates = matchingExistingForDay.filter(d => !d.isAdditionalSession);
+    const existingAdditionalCandidates = matchingExistingForDay.filter(d => d.isAdditionalSession);
+    const existingDay = primaryExistingCandidates[0] || (!extraRules.length ? matchingExistingForDay[0] : undefined);
+
+    const dayEntries: WeeklyBriefing['days'] = [];
 
     if (existingDay?.manualOverride) {
-      harmonizedWeek1Days.push({
+      dayEntries.push({
         ...existingDay,
         day: dayName
       });
     } else if (rule) {
       if (rule.isRest || (!rule.preserveDuration && rule.durationMins <= 0)) {
         // Rest Day
-        harmonizedWeek1Days.push({
+        dayEntries.push({
           day: dayName,
           focus: 'Rest Day',
           intensity: 'Rest',
@@ -985,7 +1091,7 @@ export function harmonizeBriefingWithAvailability(
             scaledSteps[idx].label = scaledSteps[idx].label.replace(/^\d+m/, `${scaledSteps[idx].duration}m`);
           }
 
-          harmonizedWeek1Days.push({
+          dayEntries.push({
             ...existingDay,
             day: dayName,
             duration_target: requestedMins,
@@ -998,7 +1104,7 @@ export function harmonizeBriefingWithAvailability(
           const targetType: WorkoutFocusType = requiredType || (requestedMins >= 60 ? 'endurance' : 'recovery');
           const built = buildStructuredWorkoutForType(targetType, requestedMins, userFtp);
 
-          harmonizedWeek1Days.push({
+          dayEntries.push({
             day: dayName,
             focus: built.focus,
             intensity: built.intensity,
@@ -1012,9 +1118,9 @@ export function harmonizeBriefingWithAvailability(
     } else {
       // No rule for this day, preserve or provide default 60m ride
       if (existingDay) {
-        harmonizedWeek1Days.push({ ...existingDay, day: dayName });
+        dayEntries.push({ ...existingDay, day: dayName });
       } else {
-        harmonizedWeek1Days.push({
+        dayEntries.push({
           day: dayName,
           focus: 'Endurance Ride (1h)',
           intensity: 'Medium',
@@ -1029,6 +1135,72 @@ export function harmonizeBriefingWithAvailability(
         });
       }
     }
+
+    // Preserve secondary non-additional sessions (e.g. Commute PM) unless day was explicitly set to Rest
+    if (!rule?.isRest) {
+      primaryExistingCandidates.slice(1).forEach(extraExisting => {
+        dayEntries.push({ ...extraExisting, day: dayName });
+      });
+    }
+
+    // Apply requested second/additional sessions for this day (or preserve manual additional sessions)
+    if (extraRules.length > 0) {
+      extraRules.forEach((extraRule, extraIdx) => {
+        const existingExtra = existingAdditionalCandidates[extraIdx];
+        if (existingExtra?.manualOverride) {
+          dayEntries.push({
+            ...existingExtra,
+            day: dayName,
+            isAdditionalSession: true,
+            sessionSlot: 'second'
+          });
+          return;
+        }
+        const extraMins = extraRule.durationMins > 0 ? extraRule.durationMins : 45;
+        const extraType: WorkoutFocusType = extraRule.workoutType || (extraMins >= 60 ? 'endurance' : 'recovery');
+        const matchesExistingExtra = existingExtra &&
+          existingExtra.duration_target === extraMins &&
+          doesDayMatchWorkoutType(existingExtra, extraType, userFtp);
+
+        if (matchesExistingExtra && existingExtra) {
+          dayEntries.push({
+            ...existingExtra,
+            day: dayName,
+            isAdditionalSession: true,
+            sessionSlot: 'second',
+            addedAt: extraRule.addedAt ?? existingExtra.addedAt
+          });
+        } else {
+          const built = buildStructuredWorkoutForType(extraType, extraMins, userFtp);
+          dayEntries.push({
+            day: dayName,
+            focus: built.focus,
+            intensity: built.intensity,
+            duration_target: extraMins,
+            load_target: built.load_target,
+            why: built.why,
+            workout_steps: built.workout_steps,
+            isAdditionalSession: true,
+            sessionSlot: 'second',
+            addedAt: extraRule.addedAt
+          });
+        }
+      });
+    } else {
+      // Keep any manually-added additional session (e.g. from Workout Library) unless explicitly reset to Rest
+      existingAdditionalCandidates.forEach(extraExisting => {
+        if (!rule?.isRest || extraExisting.manualOverride) {
+          dayEntries.push({
+            ...extraExisting,
+            day: dayName,
+            isAdditionalSession: true,
+            sessionSlot: extraExisting.sessionSlot || 'second'
+          });
+        }
+      });
+    }
+
+    harmonizedWeek1Days.push(...dayEntries);
   }
 
   // Preserve any days from weeks 2, 3, 4 without leaking stale Week 1 days by calendar date
@@ -1266,6 +1438,8 @@ export function formatDirectivesForPrompt(
     let note = '';
     if (textLower.includes('adjusted weekly schedule') || textLower.includes('weekly schedule') || distinctWeekdaysCount >= 2) {
       note = ` [MANDATORY WEEKLY AVAILABILITY CONSTRAINTS: You MUST strictly set every single specified day — INCLUDING TODAY (Day 1) — to the exact duration and Rest status requested!]`;
+    } else if (isSecondSessionDirective(dir.text)) {
+      note = ` [SECOND / ADDITIONAL SESSION ON SAME DAY -> Keep any existing/completed workout for this date and add this requested second workout as an extra entry on the same calendar date!]`;
     } else if (/\b(every|always|each|weekly|recurring)\b/i.test(textLower)) {
       note = ` [Recurring rule -> applies consistently across all relevant days]`;
     } else if (/\b(tomorrow|tomorrow's|tomorrows|next day)\b/.test(textLower)) {

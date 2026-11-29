@@ -69,6 +69,17 @@ const proxyLimiter = rateLimit({
   message: { error: 'Intervals.icu proxy rate limit exceeded. Please wait a moment.' }
 });
 
+const MODEL_COOLDOWN_MS = 60 * 1000;
+const modelCooldownUntil = new Map<string, number>();
+
+const orderModelsByCooldown = (baseModels: string[]): string[] => {
+  const now = Date.now();
+  return [
+    ...baseModels.filter(m => (modelCooldownUntil.get(m) || 0) <= now),
+    ...baseModels.filter(m => (modelCooldownUntil.get(m) || 0) > now)
+  ];
+};
+
 // Security origin verification helper
 const isAllowedOrigin = (req: express.Request): boolean => {
   const origin = req.headers.origin || req.headers.referer;
@@ -78,11 +89,14 @@ const isAllowedOrigin = (req: express.Request): boolean => {
   if (origin) {
     try {
       const parsed = new URL(origin);
+      const reqHost = (host || '').split(':')[0];
       const isAllowedHost = 
+        (reqHost && parsed.hostname === reqHost) ||
         parsed.hostname === 'localhost' || 
         parsed.hostname === '127.0.0.1' || 
         parsed.hostname.endsWith('.run.app') || 
-        parsed.hostname.endsWith('.pages.dev');
+        parsed.hostname === 'wattson-coach.pages.dev' ||
+        parsed.hostname.endsWith('.wattson-coach.pages.dev');
       return isAllowedHost;
     } catch {
       return false;
@@ -160,8 +174,7 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
     // 2. Client & App verification (blocks unauthorized API scrapers)
     const clientHeader = req.headers['x-wattson-client'];
     const appIdHeader = req.headers['x-wattson-app-id'];
-    const authHeader = req.headers['authorization'];
-    if ((!clientHeader || appIdHeader !== EXPECTED_APP_ID) && !authHeader) {
+    if (!clientHeader || appIdHeader !== EXPECTED_APP_ID) {
       return res.status(403).json({ error: 'Direct access forbidden. Requests must originate from the waTTson client.' });
     }
 
@@ -192,9 +205,10 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
 
     // Whitelist only safe, lightweight coaching models
     const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
-    const models = options?.preferFlashLite === false
+    const baseModels = options?.preferFlashLite === false
       ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
       : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
+    const models = orderModelsByCooldown(baseModels);
 
     let lastError: any = null;
     let lastParsedError: { status: number; message: string; isAuthError: boolean } | null = null;
@@ -202,15 +216,19 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
     for (const model of models) {
       if (!allowedModels.includes(model)) continue;
       try {
-        const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
-        const thinkingLevel = model === 'gemini-3.1-flash-lite'
-          ? (userThinkingLevel || ThinkingLevel.MINIMAL)
-          : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
-
         const safeConfig: Record<string, any> = {
-          ...(params?.config || {}),
-          thinkingConfig: { thinkingLevel }
+          ...(params?.config || {})
         };
+        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
+        if (supportsThinkingLevel) {
+          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
+          const thinkingLevel = model === 'gemini-3.1-flash-lite'
+            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
+            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
+          safeConfig.thinkingConfig = { thinkingLevel };
+        } else {
+          delete safeConfig.thinkingConfig;
+        }
 
         if (model.startsWith('gemini-3.8') || model.startsWith('gemini-4')) {
           delete safeConfig.temperature;
@@ -225,13 +243,22 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
           config: safeConfig
         });
 
-        return res.json({ text: response.text });
+        const text = response.text;
+        if (!text || !text.trim()) {
+          throw new Error(`Model ${model} returned an empty response.`);
+        }
+
+        modelCooldownUntil.delete(model);
+        return res.json({ text });
       } catch (err: any) {
         lastError = err;
         lastParsedError = parseGeminiError(err);
         if (lastParsedError.isAuthError) {
           console.warn(`[Gemini Server] Authentication failed on model ${model}: ${lastParsedError.message}`);
           break;
+        }
+        if (lastParsedError.status === 429) {
+          modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
         }
         console.warn(`[Gemini Server] Model ${model} failed, attempting next fallback...`, err?.message || err);
         continue;
@@ -258,8 +285,7 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
 
     const clientHeader = req.headers['x-wattson-client'];
     const appIdHeader = req.headers['x-wattson-app-id'];
-    const authHeader = req.headers['authorization'];
-    if ((!clientHeader || appIdHeader !== EXPECTED_APP_ID) && !authHeader) {
+    if (!clientHeader || appIdHeader !== EXPECTED_APP_ID) {
       return res.status(403).json({ error: 'Direct access forbidden. Requests must originate from the waTTson client.' });
     }
 
@@ -288,9 +314,10 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
     });
 
     const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
-    const models = options?.preferFlashLite === false
+    const baseModels = options?.preferFlashLite === false
       ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
       : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
+    const models = orderModelsByCooldown(baseModels);
 
     // Setup Server-Sent Events headers
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -311,17 +338,22 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
     let lastParsedError: { status: number; message: string; isAuthError: boolean } | null = null;
 
     for (const model of models) {
+      if (!allowedModels.includes(model)) continue;
       if (!isClientConnected) break;
       try {
-        const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
-        const thinkingLevel = model === 'gemini-3.1-flash-lite'
-          ? (userThinkingLevel || ThinkingLevel.MINIMAL)
-          : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
-
         const safeConfig: Record<string, any> = {
-          ...(params?.config || {}),
-          thinkingConfig: { thinkingLevel }
+          ...(params?.config || {})
         };
+        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
+        if (supportsThinkingLevel) {
+          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
+          const thinkingLevel = model === 'gemini-3.1-flash-lite'
+            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
+            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
+          safeConfig.thinkingConfig = { thinkingLevel };
+        } else {
+          delete safeConfig.thinkingConfig;
+        }
 
         if (model.startsWith('gemini-3.8') || model.startsWith('gemini-4')) {
           delete safeConfig.temperature;
@@ -336,15 +368,22 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
           config: safeConfig
         });
 
+        let modelEmittedText = false;
         for await (const chunk of responseStream) {
           if (!isClientConnected) break;
-          streamStarted = true;
           const text = chunk.text;
-          if (text) {
+          if (text && text.length > 0) {
+            streamStarted = true;
+            modelEmittedText = true;
             res.write(`data: ${JSON.stringify({ text })}\n\n`);
           }
         }
 
+        if (!modelEmittedText && isClientConnected) {
+          throw new Error(`Model ${model} completed without emitting text.`);
+        }
+
+        modelCooldownUntil.delete(model);
         if (isClientConnected) {
           res.write('data: [DONE]\n\n');
           res.end();
@@ -355,7 +394,7 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
         lastParsedError = parseGeminiError(err);
         if (streamStarted) {
           if (isClientConnected) {
-            res.write(`data: ${JSON.stringify({ error: lastParsedError.message })}\n\n`);
+            res.write(`data: ${JSON.stringify({ error: lastParsedError.message, status: lastParsedError.status })}\n\n`);
             res.end();
           }
           return;
@@ -364,6 +403,9 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
           console.warn(`[Gemini Stream] Authentication failed on model ${model}: ${lastParsedError.message}`);
           break;
         }
+        if (lastParsedError.status === 429) {
+          modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+        }
         console.warn(`[Gemini Stream] Model ${model} failed:`, err?.message || err);
         continue;
       }
@@ -371,7 +413,8 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
 
     if (!streamStarted && isClientConnected) {
       const finalMessage = lastParsedError?.message || lastError?.message || 'All Gemini models failed.';
-      res.write(`data: ${JSON.stringify({ error: finalMessage })}\n\n`);
+      const finalStatus = lastParsedError?.status || 500;
+      res.write(`data: ${JSON.stringify({ error: finalMessage, status: finalStatus })}\n\n`);
       res.end();
     }
   } catch (error: any) {
@@ -417,7 +460,7 @@ app.get(['/auth/strava/callback', '/auth/intervals/callback'], async (req, res) 
       <body>
         <script>
           if (window.opener) {
-            window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', code: '${req.query.code}', provider: '${req.path.includes('strava') ? 'strava' : 'intervals'}' }, '*');
+            window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', code: ${JSON.stringify(String(req.query.code || ''))}, provider: ${JSON.stringify(req.path.includes('strava') ? 'strava' : 'intervals')} }, '*');
             window.close();
           } else {
             window.location.href = '/';
@@ -455,7 +498,7 @@ app.use('/api/intervals-proxy', proxyLimiter, async (req, res) => {
 
     // Filter headers to only forward safe request headers
     const safeForwardHeaders: Record<string, string> = {};
-    const blockedHeaders = ['host', 'origin', 'referer', 'content-length', 'connection', 'x-forwarded-for'];
+    const blockedHeaders = ['host', 'origin', 'referer', 'cookie', 'content-length', 'connection', 'x-forwarded-for'];
     for (const [key, value] of Object.entries(req.headers)) {
       if (!blockedHeaders.includes(key.toLowerCase()) && typeof value === 'string') {
         safeForwardHeaders[key] = value;

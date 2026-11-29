@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -17,7 +17,8 @@ import {
   formatDuration
 } from './types';
 import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout } from './services/intervalsService';
-import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays } from './services/geminiService';
+import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches } from './services/geminiService';
+import { buildAthleteCacheKey, loadCachedAthleteHistory, saveCachedAthleteHistory, clearCachedAthleteHistory } from './services/cacheDb';
 import { 
   PlanDirective, 
   parsePlanDirectives, 
@@ -28,24 +29,26 @@ import {
   normalizeWeekdayToken,
   harmonizeBriefingWithAvailability,
   parseBriefingDayDate,
-  parseDetailedScheduleFromDirective
+  parseDetailedScheduleFromDirective,
+  isSecondSessionDirective
 } from './services/directiveService';
 import { ActivityCard } from './components/ActivityCard';
-import { RiderPowerCurve } from './components/RiderPowerCurve';
-import { AerobicEfficiencyDecouplingChart } from './components/AerobicEfficiencyDecouplingChart';
 import { SuggestedWorkoutCard, formatPlannedRideTitle, PlannedWorkoutSyncStatus } from './components/SuggestedWorkoutCard';
-import { CoachingModal } from './components/CoachingModal';
-import { ChangelogModal } from './components/ChangelogModal';
 import { ChatWindow } from './components/ChatWindow';
-import { WorkoutLibrary } from './components/WorkoutLibrary';
-import { MethodologyInfo } from './components/MethodologyInfo';
 import { 
-  PlanAndChangeModal, 
   DayDurationItem, 
   formatDurationDisplay, 
   parseScheduleDirective, 
   AVAILABILITY_STORAGE_KEY 
 } from './components/PlanAndChangeModal';
+
+const RiderPowerCurve = lazy(() => import('./components/RiderPowerCurve').then(m => ({ default: m.RiderPowerCurve })));
+const AerobicEfficiencyDecouplingChart = lazy(() => import('./components/AerobicEfficiencyDecouplingChart').then(m => ({ default: m.AerobicEfficiencyDecouplingChart })));
+const CoachingModal = lazy(() => import('./components/CoachingModal').then(m => ({ default: m.CoachingModal })));
+const ChangelogModal = lazy(() => import('./components/ChangelogModal').then(m => ({ default: m.ChangelogModal })));
+const WorkoutLibrary = lazy(() => import('./components/WorkoutLibrary').then(m => ({ default: m.WorkoutLibrary })));
+const MethodologyInfo = lazy(() => import('./components/MethodologyInfo').then(m => ({ default: m.MethodologyInfo })));
+const PlanAndChangeModal = lazy(() => import('./components/PlanAndChangeModal').then(m => ({ default: m.PlanAndChangeModal })));
 import { LibraryWorkout } from './services/workoutLibrary';
 import { generateDataDrivenRestRationale } from './services/restRationaleService';
 import { StepLabel, getStepPhaseLabel, GroupedWorkoutStepsList, scaleLabelWatts, isEnduranceWorkout, VisualProfileChart, calculateWorkoutAverageWatts } from './components/StepLabel';
@@ -504,13 +507,14 @@ const App: React.FC = () => {
     try {
       localStorage.setItem(key, value);
     } catch (e) {
-      console.warn(`Storage limit reached for ${key}. Data not cached.`);
       if (e instanceof Error && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED')) {
-        // Fallback: Clear old potentially large caches if critical
-        if (key === 'wattson_activities_cache' || key === 'wattson_wellness_cache') {
-          // We could try to clear chat history or just leave it
-        }
+        pruneStaleAiCaches(true);
+        try {
+          localStorage.setItem(key, value);
+          return;
+        } catch {}
       }
+      console.warn(`Storage limit reached for ${key}. Data not cached.`);
     }
   };
 
@@ -531,6 +535,10 @@ const App: React.FC = () => {
   }, [generatedWeeks]);
 
   const [isChatLoading, setIsChatLoading] = useState(false);
+  const isChatLoadingRef = useRef(false);
+  useEffect(() => {
+    isChatLoadingRef.current = isChatLoading;
+  }, [isChatLoading]);
   const [planContext, setPlanContext] = useState<string | null>(() => {
     const raw = localStorage.getItem('wattson_plan_context');
     if (!raw) return null;
@@ -837,15 +845,29 @@ const App: React.FC = () => {
       id: `dir_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       text: newTweakDirective.trim(),
       requestedAt: today,
+      createdAt: Date.now()
     };
 
     const isFullWeeklySchedule =
       newTweakDirective.toLowerCase().includes('weekly schedule') ||
       (updatedDays && updatedDays.length >= 7);
+    const isSecondSessionReq = !isFullWeeklySchedule && isSecondSessionDirective(newTweakDirective);
+    const newDirScheduleMap = isSecondSessionReq ? parseDetailedScheduleFromDirective(JSON.stringify([newDir])) : null;
 
     // Filter out previous weekly schedule directives (and older single-day availability overrides when replacing the full 7-day schedule)
     const filteredParsed = parsed.filter(d => {
       if (d.text.toLowerCase().includes('weekly schedule')) return false;
+      if (isSecondSessionReq && isSecondSessionDirective(d.text)) {
+        // Replace an earlier second-session directive only if it targets the exact same date
+        if (newDirScheduleMap?.additionalByDate) {
+          const oldMap = parseDetailedScheduleFromDirective(JSON.stringify([d]));
+          const overlapsSameDate = Object.keys(newDirScheduleMap.additionalByDate).some(
+            dt => Boolean(oldMap?.additionalByDate?.[dt])
+          );
+          if (overlapsSameDate) return false;
+        }
+        return true;
+      }
       if (isFullWeeklySchedule && parseDetailedScheduleFromDirective(JSON.stringify([d]))) {
         // Keep directives that don't purely clash, or drop older single-day rest/duration tweaks superseded by full 7-day matrix
         return !/\b(today|tomorrow|mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday|sun|sunday|vandaag|morgen)\b/i.test(d.text);
@@ -902,73 +924,80 @@ const App: React.FC = () => {
     } else {
       // Chat / text directive update: also immediately apply any day/availability rules & sync AVAILABILITY_STORAGE_KEY
       const detailed = parseDetailedScheduleFromDirective(newContext);
-      if (detailed && (Object.keys(detailed.byWeekday).length > 0 || Object.keys(detailed.byDate).length > 0)) {
-        try {
-          const now = new Date();
-          const dayShortNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-          const dayFullNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-          const mergedDays: { dayShort: string; dayName: string; dateStr: string; durationMins: number; formattedDuration: string }[] = [];
-
-          let existingSaved: any = null;
+      const hasAdditionalRules = Boolean(
+        detailed &&
+        ((detailed.additionalByWeekday && Object.keys(detailed.additionalByWeekday).length > 0) ||
+         (detailed.additionalByDate && Object.keys(detailed.additionalByDate).length > 0))
+      );
+      if (detailed && (Object.keys(detailed.byWeekday).length > 0 || Object.keys(detailed.byDate).length > 0 || hasAdditionalRules)) {
+        if (!isSecondSessionReq && (Object.keys(detailed.byWeekday).length > 0 || Object.keys(detailed.byDate).length > 0)) {
           try {
-            const rawSaved = localStorage.getItem(AVAILABILITY_STORAGE_KEY);
-            if (rawSaved) existingSaved = JSON.parse(rawSaved);
-          } catch {}
+            const now = new Date();
+            const dayShortNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+            const dayFullNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            const mergedDays: { dayShort: string; dayName: string; dateStr: string; durationMins: number; formattedDuration: string }[] = [];
 
-          for (let i = 0; i < 7; i++) {
-            const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
-            const dateStr = toLocalDateStr(d);
-            const dayShort = dayShortNames[d.getDay()];
-            const dayName = dayFullNames[d.getDay()];
-            const token = dayShort.toLowerCase();
-            const rule = detailed.byDate[dateStr] || detailed.byWeekday[token];
+            let existingSaved: any = null;
+            try {
+              const rawSaved = localStorage.getItem(AVAILABILITY_STORAGE_KEY);
+              if (rawSaved) existingSaved = JSON.parse(rawSaved);
+            } catch {}
 
-            let mins = 60;
-            if (rule) {
-              const savedMatch = existingSaved?.days?.find((sd: any) => (sd.dayShort || '').toUpperCase() === dayShort);
-              mins = rule.isRest
-                ? 0
-                : rule.preserveDuration
-                ? (savedMatch !== undefined ? savedMatch.durationMins : (rule.durationMins || 60))
-                : rule.durationMins;
-            } else {
-              const savedMatch = existingSaved?.days?.find((sd: any) => (sd.dayShort || '').toUpperCase() === dayShort);
-              if (savedMatch !== undefined) {
-                mins = savedMatch.durationMins;
+            for (let i = 0; i < 7; i++) {
+              const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+              const dateStr = toLocalDateStr(d);
+              const dayShort = dayShortNames[d.getDay()];
+              const dayName = dayFullNames[d.getDay()];
+              const token = dayShort.toLowerCase();
+              const rule = detailed.byDate[dateStr] || detailed.byWeekday[token];
+
+              let mins = 60;
+              if (rule) {
+                const savedMatch = existingSaved?.days?.find((sd: any) => (sd.dayShort || '').toUpperCase() === dayShort);
+                mins = rule.isRest
+                  ? 0
+                  : rule.preserveDuration
+                  ? (savedMatch !== undefined ? savedMatch.durationMins : (rule.durationMins || 60))
+                  : rule.durationMins;
+              } else {
+                const savedMatch = existingSaved?.days?.find((sd: any) => (sd.dayShort || '').toUpperCase() === dayShort);
+                if (savedMatch !== undefined) {
+                  mins = savedMatch.durationMins;
+                }
               }
+              mergedDays.push({
+                dayShort,
+                dayName,
+                dateStr,
+                durationMins: mins,
+                formattedDuration: formatDurationDisplay(mins)
+              });
             }
-            mergedDays.push({
-              dayShort,
-              dayName,
-              dateStr,
-              durationMins: mins,
-              formattedDuration: formatDurationDisplay(mins)
-            });
-          }
 
-          const totalMinutes = mergedDays.reduce((acc, d) => acc + d.durationMins, 0);
-          const totalHours = (totalMinutes / 60).toFixed(1).replace('.0', '');
-          const trainingDaysCount = mergedDays.filter(d => d.durationMins > 0).length;
-          const restDaysCount = mergedDays.length - trainingDaysCount;
-          const parts = mergedDays.map(d => `${d.dayShort}: ${d.formattedDuration}`);
-          const record = {
-            savedAt: now.toISOString(),
-            formattedTime: now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-            totalMinutes,
-            totalHours,
-            trainingDaysCount,
-            restDaysCount,
-            directiveText: newTweakDirective.toLowerCase().includes('weekly schedule')
-              ? newTweakDirective.trim()
-              : `Adjusted weekly schedule: ${parts.join(', ')} (Total: ${totalHours}h)`,
-            days: mergedDays
-          };
-          safeSetItem(AVAILABILITY_STORAGE_KEY, JSON.stringify(record));
-        } catch (err) {
-          console.warn('Failed to update availability record from chat directive:', err);
+            const totalMinutes = mergedDays.reduce((acc, d) => acc + d.durationMins, 0);
+            const totalHours = (totalMinutes / 60).toFixed(1).replace('.0', '');
+            const trainingDaysCount = mergedDays.filter(d => d.durationMins > 0).length;
+            const restDaysCount = mergedDays.length - trainingDaysCount;
+            const parts = mergedDays.map(d => `${d.dayShort}: ${d.formattedDuration}`);
+            const record = {
+              savedAt: now.toISOString(),
+              formattedTime: now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+              totalMinutes,
+              totalHours,
+              trainingDaysCount,
+              restDaysCount,
+              directiveText: newTweakDirective.toLowerCase().includes('weekly schedule')
+                ? newTweakDirective.trim()
+                : `Adjusted weekly schedule: ${parts.join(', ')} (Total: ${totalHours}h)`,
+              days: mergedDays
+            };
+            safeSetItem(AVAILABILITY_STORAGE_KEY, JSON.stringify(record));
+          } catch (err) {
+            console.warn('Failed to update availability record from chat directive:', err);
+          }
         }
 
-        // Clear manualOverride on any day explicitly targeted by the newly issued directive so chat edits always take effect
+        // Clear manualOverride on any day slot explicitly targeted by the newly issued directive so chat edits always take effect
         const newDirMap = parseDetailedScheduleFromDirective(JSON.stringify([newDir]));
         const briefingForHarmonize = weeklyBriefingRef.current && newDirMap
           ? {
@@ -978,6 +1007,14 @@ const App: React.FC = () => {
                 const parsedDate = parseBriefingDayDate(d.day, new Date());
                 const dayIso = parsedDate ? toLocalDateStr(parsedDate) : '';
                 const dayToken = normalizeWeekdayToken(d.day);
+                if (isSecondSessionReq) {
+                  if (!d.isAdditionalSession) return d;
+                  const isTargetedSecond =
+                    (dayIso && Boolean(newDirMap.additionalByDate?.[dayIso]?.length)) ||
+                    (idx < 7 && dayToken && Boolean(newDirMap.additionalByWeekday?.[dayToken]?.length));
+                  return isTargetedSecond ? { ...d, manualOverride: undefined } : d;
+                }
+                if (d.isAdditionalSession) return d;
                 const isTargeted =
                   (dayIso && Boolean(newDirMap.byDate[dayIso])) ||
                   (idx < 7 && dayToken && Boolean(newDirMap.byWeekday[dayToken]));
@@ -1000,7 +1037,15 @@ const App: React.FC = () => {
     try {
       localStorage.removeItem('wattson_daily_cache');
       if (harmonizedResult && harmonizedResult.days.length > 0 && suggestion && suggestion.date === today) {
-        const todayAdapted = harmonizedResult.days[0];
+        const nowToday = new Date();
+        const todayItems = harmonizedResult.days.filter(d => {
+          const pd = parseBriefingDayDate(d.day, nowToday);
+          return pd ? toLocalDateStr(pd) === today : false;
+        });
+        const todayAdapted =
+          todayItems.find(d => d.isAdditionalSession) ||
+          todayItems[0] ||
+          harmonizedResult.days[0];
         const isRestToday = todayAdapted.intensity === 'Rest' || (todayAdapted.duration_target || 0) <= 0;
         const mappedIntensity: 'Low' | 'Moderate' | 'High' | 'Rest' = isRestToday
           ? 'Rest'
@@ -1035,7 +1080,31 @@ const App: React.FC = () => {
       });
     }
 
-    // 2. Recalibrate in background while preserving adapted weeklyBriefing continuity
+    // 2. Skip redundant AI weekly rebuild when a single-day chat update was already resolved deterministically client-side
+    const newDirSchedule = parseDetailedScheduleFromDirective(JSON.stringify([newDir]));
+    const hasDeterministicDayRule = Boolean(
+      newDirSchedule &&
+      (Object.keys(newDirSchedule.byDate).length > 0 ||
+       Object.keys(newDirSchedule.byWeekday).length > 0 ||
+       (newDirSchedule.additionalByDate && Object.keys(newDirSchedule.additionalByDate).length > 0) ||
+       (newDirSchedule.additionalByWeekday && Object.keys(newDirSchedule.additionalByWeekday).length > 0))
+    );
+    const isMultiWeekOrBroadChange = /\b(entire|whole|4\s*weeks?|all\s*weeks?|month|phase|base|build|peak|taper|polarized|pyramidal|norwegian|triathlon|methodology)\b/i.test(newTweakDirective);
+    const hasExistingBriefing = Boolean(weeklyBriefingRef.current && Array.isArray(weeklyBriefingRef.current.days) && weeklyBriefingRef.current.days.length > 0);
+    const resolvedDeterministicallyClientSide =
+      !updatedDays &&
+      hasExistingBriefing &&
+      Boolean(harmonizedResult) &&
+      (!weekIndex || weekIndex === 1) &&
+      hasDeterministicDayRule &&
+      !isMultiWeekOrBroadChange;
+
+    if (resolvedDeterministicallyClientSide) {
+      setShowTweakSuccessNotice(true);
+      return;
+    }
+
+    // Recalibrate in background when broader multi-day/methodology changes require AI recomposition
     fetchWeeklyBriefingData(
       newContext,
       true,
@@ -1128,6 +1197,9 @@ const App: React.FC = () => {
     const pushingLower = (uploadedEvent.name || '').toLowerCase();
     const isPushingCommuteAm = pushingLower.includes('commute am') || pushingLower.includes('morning commute');
     const isPushingCommutePm = pushingLower.includes('commute pm') || pushingLower.includes('afternoon commute') || pushingLower.includes('evening commute');
+    const pushingTimeMatch = String(uploadedEvent.start_date_local || '').match(/T(\d{2}):/);
+    const pushingHour = pushingTimeMatch ? parseInt(pushingTimeMatch[1], 10) : 9;
+    const isPushingSecond = isPushingCommutePm || pushingLower.includes('afternoon') || pushingLower.includes('evening') || pushingHour >= 14;
 
     setIntervalsPlannedWorkouts(prev => {
       const base = Array.isArray(prev) ? prev : [];
@@ -1140,6 +1212,10 @@ const App: React.FC = () => {
         const eLower = (e.name || '').toLowerCase();
         if (isPushingCommuteAm && (eLower.includes('commute pm') || eLower.includes('afternoon') || eLower.includes('evening'))) return true;
         if (isPushingCommutePm && (eLower.includes('commute am') || eLower.includes('morning'))) return true;
+        const eTimeMatch = String(e.start_date_local || '').match(/T(\d{2}):/);
+        const eHour = eTimeMatch ? parseInt(eTimeMatch[1], 10) : 9;
+        const isExistingSecond = eLower.includes('commute pm') || eLower.includes('afternoon') || eLower.includes('evening') || eHour >= 14;
+        if (isPushingSecond !== isExistingSecond) return true;
         return false;
       });
       const next = [...filtered, uploadedEvent];
@@ -1165,6 +1241,8 @@ const App: React.FC = () => {
       durationMinutes?: number;
       intensity?: string;
       workoutSteps?: { duration?: number }[];
+      isAdditionalSession?: boolean;
+      sessionSlot?: 'am' | 'pm' | 'second';
     },
     date?: Date | string | null
   ): { status: PlannedWorkoutSyncStatus | null; matchedEvent?: PlannedWorkout } => {
@@ -1172,7 +1250,7 @@ const App: React.FC = () => {
     const focusOrName = workoutInput.name || formatPlannedRideTitle(workoutInput.focus);
     const focusLower = (workoutInput.focus || focusOrName || '').toLowerCase();
     const isRest = intensityLower === 'rest' ||
-                   focusLower.includes('rest') ||
+                   (focusLower.includes('rest') && !focusLower.includes('spin') && !focusLower.includes('ride')) ||
                    (workoutInput.durationMinutes !== undefined && workoutInput.durationMinutes <= 0);
     if (isRest) return { status: null };
     if (!hasIntervalsCalendarAccess() || intervalsPlannedWorkouts === null || !date) {
@@ -1184,15 +1262,27 @@ const App: React.FC = () => {
     const pLower = focusOrName.toLowerCase();
     const isPlannedCommuteAm = pLower.includes('commute am') || pLower.includes('morning commute');
     const isPlannedCommutePm = pLower.includes('commute pm') || pLower.includes('afternoon commute') || pLower.includes('evening commute');
+    const isPlannedSecond = Boolean(
+      workoutInput.isAdditionalSession ||
+      workoutInput.sessionSlot === 'second' ||
+      workoutInput.sessionSlot === 'pm' ||
+      isPlannedCommutePm
+    );
 
     const sameSlotEvents = intervalsPlannedWorkouts.filter(e => {
       if (!e || e.category !== 'WORKOUT') return false;
       if (!e.start_date_local || !String(e.start_date_local).startsWith(dateStr)) return false;
+      // Exclude events already paired to a completed activity (they belong to Session 1 / completed rides, never pending/2nd planned slots)
+      if (e.paired_activity_id) return false;
       const eSportGroup = e.type ? getSportGroup(e.type) : plannedSportGroup;
       if (eSportGroup !== plannedSportGroup) return false;
       const eLower = (e.name || '').toLowerCase();
       if (isPlannedCommuteAm && (eLower.includes('commute pm') || eLower.includes('afternoon') || eLower.includes('evening'))) return false;
       if (isPlannedCommutePm && (eLower.includes('commute am') || eLower.includes('morning'))) return false;
+      const eTimeMatch = String(e.start_date_local || '').match(/T(\d{2}):/);
+      const eHour = eTimeMatch ? parseInt(eTimeMatch[1], 10) : 9;
+      const isExistingSecond = eLower.includes('commute pm') || eLower.includes('afternoon') || eLower.includes('evening') || eHour >= 14;
+      if (isPlannedSecond !== isExistingSecond) return false;
       return true;
     });
 
@@ -1254,7 +1344,8 @@ const App: React.FC = () => {
       }
       const dateStr = toLocalDateStr(targetDate);
       const focusLower = (day.focus || '').toLowerCase();
-      const startTime = focusLower.includes('commute pm') || focusLower.includes('evening')
+      const isSecondSlot = Boolean(day.isAdditionalSession || day.sessionSlot === 'second' || day.sessionSlot === 'pm');
+      const startTime = isSecondSlot || focusLower.includes('commute pm') || focusLower.includes('evening')
         ? '17:00:00'
         : (focusLower.includes('commute am') || focusLower.includes('morning') ? '08:00:00' : '09:00:00');
 
@@ -1271,7 +1362,9 @@ const App: React.FC = () => {
         type: workoutType,
         moving_time: movingTimeSecs,
         icu_training_load: day.load_target || 50,
-        workout_text: workoutText
+        workout_text: workoutText,
+        isSecondSession: Boolean(day.isAdditionalSession),
+        sessionSlot: day.sessionSlot
       });
 
       upsertIntervalsPlannedEvent(
@@ -1617,8 +1710,8 @@ const App: React.FC = () => {
         safeSetItem('wattson_goal', profile.userGoal);
       }
 
-      // 2. Chat history sync across devices
-      if (profile.chatHistoryJson !== undefined) {
+      // 2. Chat history sync across devices (skip while actively streaming a reply)
+      if (!isChatLoadingRef.current && profile.chatHistoryJson !== undefined) {
         try {
           const parsedMessages = JSON.parse(profile.chatHistoryJson);
           if (Array.isArray(parsedMessages)) {
@@ -1950,22 +2043,56 @@ const App: React.FC = () => {
     try {
       let activeCreds = { ...credentials };
       
-      // If athleteId is '0' or missing, try to fetch it
+      // If athleteId is '0' or missing, resolve it first before launching parallel fetches
       if (activeCreds.apiKey !== 'demo' && (!activeCreds.athleteId || activeCreds.athleteId === '0')) {
         const realId = await fetchAthleteId(activeCreds.apiKey);
         activeCreds.athleteId = realId;
       }
 
-      // 1. Fetch Profile (validates API key and retrieves FTP)
-      let profile: any = null;
-      if (activeCreds.apiKey === 'demo') {
-        profile = { id: '0', icu_ftp: 250 };
-      } else {
-        try {
-          profile = await fetchAthleteProfile(activeCreds);
-        } catch (e: any) {
-          console.warn("Could not fetch athlete profile:", e);
+      const athleteCacheKey = buildAthleteCacheKey(activeCreds.athleteId, activeCreds.apiKey);
+      const cachedHistory = activeCreds.apiKey !== 'demo'
+        ? await loadCachedAthleteHistory(athleteCacheKey)
+        : null;
+
+      // Hydrate full multi-year history from IndexedDB immediately if localStorage only had 100 recent rides
+      if (cachedHistory && cachedHistory.activities.length > (activities?.length || 0)) {
+        setActivities(cachedHistory.activities);
+        if (cachedHistory.wellness.length > wellnessData.length) {
+          setWellnessData(cachedHistory.wellness);
         }
+      }
+
+      const FULL_RESYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+      const needsFullSync = !cachedHistory ||
+        cachedHistory.activities.length === 0 ||
+        (Date.now() - cachedHistory.lastFullSyncAt > FULL_RESYNC_INTERVAL_MS);
+
+      const profilePromise = activeCreds.apiKey === 'demo'
+        ? Promise.resolve({ id: '0', icu_ftp: 250 })
+        : fetchAthleteProfile(activeCreds);
+
+      const activitiesPromise = fetchActivities(activeCreds, 3650, {
+        cachedActivities: cachedHistory?.activities,
+        forceFull: needsFullSync
+      });
+
+      const wellnessPromise = fetchWellness(activeCreds, 3650, {
+        cachedWellness: cachedHistory?.wellness,
+        forceFull: needsFullSync
+      });
+
+      const curvesPromise = getAnnualPowerCurves(activeCreds, 6);
+
+      const [profileRes, activitiesRes, wellnessRes, curvesRes] = await Promise.allSettled([
+        profilePromise,
+        activitiesPromise,
+        wellnessPromise,
+        curvesPromise
+      ]);
+
+      const profile: any = profileRes.status === 'fulfilled' ? profileRes.value : null;
+      if (profileRes.status === 'rejected') {
+        console.warn("Could not fetch athlete profile:", profileRes.reason);
       }
 
       if (profile?.icu_ftp) {
@@ -1973,34 +2100,33 @@ const App: React.FC = () => {
         safeSetItem('wattson_ftp', profile.icu_ftp.toString());
       }
 
-      // 2. Fetch Activities (all training history, with graceful cache fallback)
       let fetchedActivities: Activity[] = [];
-      try {
-        fetchedActivities = await fetchActivities(activeCreds, 3650);
-      } catch (e: any) {
-        console.warn("Activities sync incomplete or failed, checking cache:", e);
-        if (activities && activities.length > 0) {
+      if (activitiesRes.status === 'fulfilled') {
+        fetchedActivities = activitiesRes.value;
+      } else {
+        console.warn("Activities sync incomplete or failed, checking cache:", activitiesRes.reason);
+        if (cachedHistory?.activities && cachedHistory.activities.length > 0) {
+          fetchedActivities = cachedHistory.activities;
+        } else if (activities && activities.length > 0) {
           fetchedActivities = activities;
         } else {
-          throw e; // rethrow if we have no activities to display
+          throw activitiesRes.reason;
         }
       }
 
-      // 3. Fetch Wellness (all training history up to 10 years)
       let fetchedWellness: Wellness[] = [];
-      try {
-        fetchedWellness = await fetchWellness(activeCreds, 3650);
-      } catch (e: any) {
-        console.warn("Wellness fetch failed, using cache:", e);
-        fetchedWellness = wellnessData || [];
+      if (wellnessRes.status === 'fulfilled') {
+        fetchedWellness = wellnessRes.value;
+      } else {
+        console.warn("Wellness fetch failed, using cache:", wellnessRes.reason);
+        fetchedWellness = cachedHistory?.wellness || wellnessData || [];
       }
 
-      // 4. Fetch Power Curves (6-year power curve coverage including 2026, 2025, 2024, 2023, 2022, 2021)
       let curves: any[] = [];
-      try {
-        curves = await getAnnualPowerCurves(activeCreds, 6);
-      } catch (e: any) {
-        console.warn("Power curve fetch failed, using cache:", e);
+      if (curvesRes.status === 'fulfilled') {
+        curves = curvesRes.value;
+      } else {
+        console.warn("Power curve fetch failed, using cache:", curvesRes.reason);
         curves = powerCurves || [];
       }
       
@@ -2008,6 +2134,16 @@ const App: React.FC = () => {
       setActivities(fetchedActivities || []);
       setWellnessData(fetchedWellness || []);
       setPowerCurves(curves || []);
+
+      if (activeCreds.apiKey !== 'demo' && fetchedActivities.length > 0) {
+        saveCachedAthleteHistory({
+          athleteKey: athleteCacheKey,
+          activities: fetchedActivities,
+          wellness: fetchedWellness,
+          lastFullSyncAt: needsFullSync ? Date.now() : (cachedHistory?.lastFullSyncAt || Date.now()),
+          updatedAt: Date.now()
+        });
+      }
 
       // 5. Fetch upcoming planned calendar events from Intervals.icu (non-blocking)
       if (hasIntervalsCalendarAccess(activeCreds)) {
@@ -2187,7 +2323,7 @@ const App: React.FC = () => {
         : "";
         
       let startContext = `CURRENT DATE: ${now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}. `;
-      startContext += `Plan MUST start from TODAY, which is ${todayName} (Day 1 = Today). Note: The athlete may have completed a workout today (${hasActivityToday ? '1 or more activities completed today' : 'no activities completed yet today'}). ALWAYS output ALL workouts for Today (both the ones already completed and the ones remaining) so the UI can match them properly. CRITICAL FOR TODAY (DAY 1): Strictly obey any availability, duration, or Rest constraint for TODAY in CUSTOM DIRECTIVES — if Today is set to Rest / 0h, Day 1 MUST be a Rest Day (duration_target: 0, intensity: "Rest"); if Today has a specific workout, commute, or duration requested, you MUST generate and include that exact duration/workout in Day 1 regardless of whether any workouts were already completed today. When scheduling 2 commutes for a day, the first commute MUST be named "Commute AM" and the second commute MUST be named "Commute PM". `;
+      startContext += `Plan MUST start from TODAY, which is ${todayName} (Day 1 = Today). Note: The athlete may have completed a workout today (${hasActivityToday ? '1 or more activities completed today' : 'no activities completed yet today'}). ALWAYS output ALL workouts for Today (both the ones already completed and any remaining or second session) so the UI can match them properly. CRITICAL FOR TODAY (DAY 1): Strictly obey any availability, duration, or Rest constraint for TODAY in CUSTOM DIRECTIVES — if Today is set to Rest / 0h, Day 1 MUST be a Rest Day (duration_target: 0, intensity: "Rest"); if Today has a specific workout, commute, or duration requested, you MUST generate and include that exact duration/workout in Day 1 regardless of whether any workouts were already completed today. When a [SECOND / ADDITIONAL SESSION ON SAME DAY] is present for a date, emit TWO day entries for that date (existing/completed workout first, requested 2nd workout second). When scheduling 2 commutes for a day, the first commute MUST be named "Commute AM" and the second commute MUST be named "Commute PM". `;
 
       const ctxToUse = customPlanContext !== undefined ? customPlanContext : (planContextRef.current || undefined);
       const activeMode = mode || planMode;
@@ -2367,6 +2503,9 @@ const App: React.FC = () => {
     ];
     keys.forEach(k => localStorage.removeItem(k));
     try {
+      await clearCachedAthleteHistory();
+    } catch {}
+    try {
       await logoutUser();
     } catch {}
     window.location.reload();
@@ -2414,7 +2553,8 @@ const App: React.FC = () => {
   const addLibraryWorkoutToWeeklyPlan = (
     workout: LibraryWorkout,
     targetDateStr: string,
-    skipSuggestionSync = false
+    skipSuggestionSync = false,
+    appendAsSecondSession = false
   ) => {
     const cleanDateStr = (targetDateStr || '').slice(0, 10);
     const match = cleanDateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -2440,6 +2580,9 @@ const App: React.FC = () => {
       intensity: workout.intensity,
       why: workout.description,
       manualOverride: true,
+      ...(appendAsSecondSession
+        ? { isAdditionalSession: true, sessionSlot: 'second' as const, addedAt: Date.now() }
+        : {}),
       workout_steps: workout.workout_steps.map(step => ({
         duration: step.duration,
         target_pct: step.target_pct,
@@ -2486,7 +2629,9 @@ const App: React.FC = () => {
           };
         });
 
-        const filtered = mapped.filter(item => item.dateStr !== normalizedTargetDateStr);
+        const filtered = appendAsSecondSession
+          ? mapped.filter(item => item.dateStr !== normalizedTargetDateStr || !item.dayObj.isAdditionalSession)
+          : mapped.filter(item => item.dateStr !== normalizedTargetDateStr);
         filtered.push({
           dayObj: newDayEntry,
           dateMs: targetDate.getTime(),
@@ -2519,9 +2664,9 @@ const App: React.FC = () => {
     }
   };
 
-  const handleApplyLibraryWorkout = (workout: LibraryWorkout) => {
+  const handleApplyLibraryWorkout = (workout: LibraryWorkout, appendAsSecondSession = false) => {
     applyLibrarySuggestionForToday(workout);
-    addLibraryWorkoutToWeeklyPlan(workout, toLocalDateStr(new Date()), true);
+    addLibraryWorkoutToWeeklyPlan(workout, toLocalDateStr(new Date()), true, appendAsSecondSession);
   };
 
   const stats = useMemo(() => {
@@ -2780,22 +2925,37 @@ const App: React.FC = () => {
 
       // 2. Match each completed ride against suggested sessions
       sortedTodayActual.forEach(actual => {
+        const actStartMs = actual.date.getTime();
         const nameLower = (actual.activityData?.name || '').toLowerCase();
-        
+
+        // A newly added 2nd session (addedAt > completed ride start time) must NOT be consumed by an earlier completed ride
+        const isEligibleForActual = (s: typeof remainingTodaySuggested[number]) => {
+          const addedAt = s.dayData?.addedAt;
+          if (typeof addedAt === 'number' && addedAt > actStartMs) {
+            return false;
+          }
+          return true;
+        };
+
         let matchIdx = -1;
         if (nameLower.includes('commute am') || nameLower.includes('morning')) {
-          matchIdx = remainingTodaySuggested.findIndex(s => (s.dayData?.focus || '').toLowerCase().includes('commute am'));
+          matchIdx = remainingTodaySuggested.findIndex(s => isEligibleForActual(s) && (s.dayData?.focus || '').toLowerCase().includes('commute am'));
         } else if (nameLower.includes('commute pm') || nameLower.includes('afternoon') || nameLower.includes('evening')) {
-          matchIdx = remainingTodaySuggested.findIndex(s => (s.dayData?.focus || '').toLowerCase().includes('commute pm'));
+          matchIdx = remainingTodaySuggested.findIndex(s => isEligibleForActual(s) && (s.dayData?.focus || '').toLowerCase().includes('commute pm'));
         } else if (nameLower.includes('commute')) {
-          matchIdx = remainingTodaySuggested.findIndex(s => (s.dayData?.focus || '').toLowerCase().includes('commute'));
+          matchIdx = remainingTodaySuggested.findIndex(s => isEligibleForActual(s) && (s.dayData?.focus || '').toLowerCase().includes('commute'));
         }
-        
-        // Default fallback: match first remaining suggested ride for today
-        if (matchIdx === -1 && remainingTodaySuggested.length > 0) {
-          matchIdx = 0;
+
+        // Prefer consuming primary/non-additional sessions before explicit 2nd sessions
+        if (matchIdx === -1) {
+          matchIdx = remainingTodaySuggested.findIndex(s => isEligibleForActual(s) && !s.dayData?.isAdditionalSession);
         }
-        
+
+        // Fallback: match remaining eligible session (e.g. a 2nd session completed after it was added)
+        if (matchIdx === -1) {
+          matchIdx = remainingTodaySuggested.findIndex(s => isEligibleForActual(s));
+        }
+
         if (matchIdx !== -1) {
           remainingTodaySuggested.splice(matchIdx, 1);
         }
@@ -2837,10 +2997,12 @@ const App: React.FC = () => {
     const compareSameDayForTimeline = (a: any, b: any) => {
       const fA = (a.dayData?.focus || '').toLowerCase();
       const fB = (b.dayData?.focus || '').toLowerCase();
-      const isAPM = fA.includes('pm') || fA.includes('afternoon') || fA.includes('evening');
-      const isAAM = fA.includes('am') || fA.includes('morning');
-      const isBPM = fB.includes('pm') || fB.includes('afternoon') || fB.includes('evening');
-      const isBAM = fB.includes('am') || fB.includes('morning');
+      const isAPM = Boolean(a.dayData?.isAdditionalSession || a.dayData?.sessionSlot === 'second') || fA.includes('pm') || fA.includes('afternoon') || fA.includes('evening');
+      const isAAM = !a.dayData?.isAdditionalSession && (fA.includes('am') || fA.includes('morning'));
+      const isBPM = Boolean(b.dayData?.isAdditionalSession || b.dayData?.sessionSlot === 'second') || fB.includes('pm') || fB.includes('afternoon') || fB.includes('evening');
+      const isBAM = !b.dayData?.isAdditionalSession && (fB.includes('am') || fB.includes('morning'));
+      if (isAPM && !isBPM) return -1;
+      if (isBPM && !isAPM) return 1;
       if (isAPM && isBAM) return -1;
       if (isBPM && isAAM) return 1;
       return (b.sessionIdx ?? b.absoluteIndex ?? 0) - (a.sessionIdx ?? a.absoluteIndex ?? 0);
@@ -2905,8 +3067,7 @@ const App: React.FC = () => {
         const isRest = i.dayData.intensity === 'Rest' || 
                        (i.dayData.focus || '').toLowerCase().includes('rest') || 
                        (i.dayData.duration_target || 0) <= 0;
-        if (hasRideToday) {
-          // If a ride is already completed today, today's workout is done
+        if (hasRideToday && isRest) {
           return false;
         }
         return true;
@@ -2950,7 +3111,11 @@ const App: React.FC = () => {
     let todayText = "0 rides logged today";
     if (todayActuals.length > 0) {
       const totTss = Math.round(todayActuals.reduce((sum, a) => sum + (a.icu_training_load || a.icu_tss || 0), 0));
-      todayText = `✓ ${todayActuals.length} done (${totTss > 0 ? `${totTss} TSS` : `${Math.round(todayActuals.reduce((s, a) => s + (a.moving_time || 0), 0)/60)}m`})`;
+      const donePart = `✓ ${todayActuals.length} done (${totTss > 0 ? `${totTss} TSS` : `${Math.round(todayActuals.reduce((s, a) => s + (a.moving_time || 0), 0)/60)}m`})`;
+      const hasPendingTodayWorkout = todayPlannedItem && !(todayPlannedItem.intensity === 'Rest' || (todayPlannedItem.duration_target || 0) <= 0);
+      todayText = hasPendingTodayWorkout
+        ? `${donePart} · 2nd: ${formatDurationDisplay(todayPlannedItem.duration_target)} ${todayPlannedItem.focus}`
+        : donePart;
     } else if (todayPlannedItem) {
       const isRest = todayPlannedItem.intensity === 'Rest' || (todayPlannedItem.focus || '').toLowerCase().includes('rest') || (todayPlannedItem.duration_target || 0) <= 0;
       todayText = isRest ? 'Planned: Rest Day' : `Planned: ${todayPlannedItem.duration_target}m ${todayPlannedItem.focus}`;
@@ -3327,7 +3492,9 @@ const App: React.FC = () => {
                     focus: nextRideFromPlan.day.focus,
                     durationMinutes: nextRideFromPlan.day.duration_target,
                     intensity: nextRideFromPlan.day.intensity,
-                    workoutSteps: nextRideFromPlan.day.workout_steps
+                    workoutSteps: nextRideFromPlan.day.workout_steps,
+                    isAdditionalSession: nextRideFromPlan.day.isAdditionalSession,
+                    sessionSlot: nextRideFromPlan.day.sessionSlot
                   }, nextRideFromPlan.date);
                   return (
                     <SuggestedWorkoutCard 
@@ -3428,7 +3595,9 @@ const App: React.FC = () => {
                         focus: item.dayData!.focus,
                         durationMinutes: item.dayData!.duration_target,
                         intensity: item.dayData!.intensity,
-                        workoutSteps: item.dayData!.workout_steps
+                        workoutSteps: item.dayData!.workout_steps,
+                        isAdditionalSession: item.dayData!.isAdditionalSession,
+                        sessionSlot: item.dayData!.sessionSlot
                       }, item.date).status;
                       if (st === 'pushed') pushedCount += 1;
                       else if (st === 'outdated') outdatedCount += 1;
@@ -3498,7 +3667,9 @@ const App: React.FC = () => {
                             focus: item.dayData!.focus,
                             durationMinutes: item.dayData!.duration_target,
                             intensity: item.dayData!.intensity,
-                            workoutSteps: item.dayData!.workout_steps
+                            workoutSteps: item.dayData!.workout_steps,
+                            isAdditionalSession: item.dayData!.isAdditionalSession,
+                            sessionSlot: item.dayData!.sessionSlot
                           }, item.date).status;
                           return (
                             <SuggestedWorkoutCard key={item.key} day={item.dayData!} absoluteIndex={item.absoluteIndex ?? 0} date={item.date} intervalsSyncStatus={syncStatus} onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} isToday={false} />
@@ -3516,7 +3687,9 @@ const App: React.FC = () => {
                             focus: item.dayData!.focus,
                             durationMinutes: item.dayData!.duration_target,
                             intensity: item.dayData!.intensity,
-                            workoutSteps: item.dayData!.workout_steps
+                            workoutSteps: item.dayData!.workout_steps,
+                            isAdditionalSession: item.dayData!.isAdditionalSession,
+                            sessionSlot: item.dayData!.sessionSlot
                           }, item.date).status;
                           return (
                             <SuggestedWorkoutCard key={item.key} day={item.dayData!} absoluteIndex={item.absoluteIndex ?? 0} date={item.date} intervalsSyncStatus={syncStatus} onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} isToday={false} />
@@ -3548,7 +3721,9 @@ const App: React.FC = () => {
                             focus: item.dayData!.focus,
                             durationMinutes: item.dayData!.duration_target,
                             intensity: item.dayData!.intensity,
-                            workoutSteps: item.dayData!.workout_steps
+                            workoutSteps: item.dayData!.workout_steps,
+                            isAdditionalSession: item.dayData!.isAdditionalSession,
+                            sessionSlot: item.dayData!.sessionSlot
                           }, item.date).status;
                           return (
                             <SuggestedWorkoutCard 
@@ -4104,21 +4279,25 @@ const App: React.FC = () => {
                         {/* Tab 2: Power Curve */}
                         {riderProfileTab === "power" && (
                           <div className="animate-in fade-in duration-200">
-                            <RiderPowerCurve 
-                              powerCurves={powerCurves || []} 
-                              athleteType={userProfile.athlete_type} 
-                              ftp={ftp || undefined} 
-                            />
+                            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading power curve...</div>}>
+                              <RiderPowerCurve 
+                                powerCurves={powerCurves || []} 
+                                athleteType={userProfile.athlete_type} 
+                                ftp={ftp || undefined} 
+                              />
+                            </Suspense>
                           </div>
                         )}
 
                         {/* Tab 3: Aerobic Efficiency */}
                         {riderProfileTab === "aerobic" && (
                           <div className="animate-in fade-in duration-200">
-                            <AerobicEfficiencyDecouplingChart 
-                              activities={activities || []} 
-                              ftp={ftp || undefined} 
-                            />
+                            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading efficiency chart...</div>}>
+                              <AerobicEfficiencyDecouplingChart 
+                                activities={activities || []} 
+                                ftp={ftp || undefined} 
+                              />
+                            </Suspense>
                           </div>
                         )}
                       </div>
@@ -4206,20 +4385,25 @@ const App: React.FC = () => {
                           })}
                         </div>
                       </div>
-                      <MethodologyInfo />
+                      <Suspense fallback={null}>
+                        <MethodologyInfo />
+                      </Suspense>
                     </div>
                   </div>
                 )}
 
                 {settingsView === "workout_library" && (
-                  <WorkoutLibrary
-                    ftp={ftp || 250}
-                    creds={creds!}
-                    onApplyAsSuggestion={handleApplyLibraryWorkout}
-                    onClose={() => setSettingsView("main")}
-                    onWorkoutUploaded={upsertIntervalsPlannedEvent}
-                    onAddToWeeklyPlan={addLibraryWorkoutToWeeklyPlan}
-                  />
+                  <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading workout library...</div>}>
+                    <WorkoutLibrary
+                      ftp={ftp || 250}
+                      creds={creds!}
+                      hasRideToday={hasRideToday}
+                      onApplyAsSuggestion={handleApplyLibraryWorkout}
+                      onClose={() => setSettingsView("main")}
+                      onWorkoutUploaded={upsertIntervalsPlannedEvent}
+                      onAddToWeeklyPlan={addLibraryWorkoutToWeeklyPlan}
+                    />
+                  </Suspense>
                 )}
               </div>
         </div>
@@ -4641,7 +4825,9 @@ const App: React.FC = () => {
             focus: selectedSuggestedDay.focus,
             durationMinutes: selectedSuggestedDay.duration_target,
             intensity: selectedSuggestedDay.intensity,
-            workoutSteps: selectedSuggestedDay.workout_steps
+            workoutSteps: selectedSuggestedDay.workout_steps,
+            isAdditionalSession: selectedSuggestedDay.isAdditionalSession,
+            sessionSlot: selectedSuggestedDay.sessionSlot
           }, targetDate);
           const isAlreadyPushed = daySyncInfo.status === 'pushed';
           const isDayOutdated = daySyncInfo.status === 'outdated';
@@ -4916,38 +5102,44 @@ const App: React.FC = () => {
 
       {/* Past Ride Detail Modal */}
       {selectedActivity && creds && (
-        <CoachingModal 
-          activity={selectedActivity} 
-          creds={creds} 
-          onClose={() => setSelectedActivity(null)} 
-          userGoal={userGoal} 
-          ftp={ftp || undefined}
-          allActivities={activities || undefined}
-        />
+        <Suspense fallback={null}>
+          <CoachingModal 
+            activity={selectedActivity} 
+            creds={creds} 
+            onClose={() => setSelectedActivity(null)} 
+            userGoal={userGoal} 
+            ftp={ftp || undefined}
+            allActivities={activities || undefined}
+          />
+        </Suspense>
       )}
 
       {/* Plan & Change Modal */}
-      <PlanAndChangeModal
-        isOpen={showRequestChangeModal}
-        onClose={() => setShowRequestChangeModal(false)}
-        weeklyBriefing={weeklyBriefing}
-        activities={activities}
-        suggestion={suggestion}
-        onApplyPlan={(directiveText, updatedDays) => {
-          handleApplyScheduleChange(directiveText, updatedDays);
-        }}
-        planContext={planContext}
-        onUpdatePlanContext={(newContext) => {
-          setPlanContext(newContext);
-          if (newContext) {
-            safeSetItem('wattson_plan_context', newContext);
-          } else {
-            localStorage.removeItem('wattson_plan_context');
-          }
-        }}
-        userGoal={userGoal}
-        hasRideToday={hasRideToday}
-      />
+      {showRequestChangeModal && (
+        <Suspense fallback={null}>
+          <PlanAndChangeModal
+            isOpen={showRequestChangeModal}
+            onClose={() => setShowRequestChangeModal(false)}
+            weeklyBriefing={weeklyBriefing}
+            activities={activities}
+            suggestion={suggestion}
+            onApplyPlan={(directiveText, updatedDays) => {
+              handleApplyScheduleChange(directiveText, updatedDays);
+            }}
+            planContext={planContext}
+            onUpdatePlanContext={(newContext) => {
+              setPlanContext(newContext);
+              if (newContext) {
+                safeSetItem('wattson_plan_context', newContext);
+              } else {
+                localStorage.removeItem('wattson_plan_context');
+              }
+            }}
+            userGoal={userGoal}
+            hasRideToday={hasRideToday}
+          />
+        </Suspense>
+      )}
 
       {reasoningPopup && (
         <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setReasoningPopup(null)}>
@@ -5601,12 +5793,16 @@ const App: React.FC = () => {
         </div>
       )}
 
-      <ChangelogModal 
-        isOpen={showChangelog}
-        onClose={() => setShowChangelog(false)}
-        version={APP_VERSION}
-        changes={APP_CHANGELOG}
-      />
+      {showChangelog && (
+        <Suspense fallback={null}>
+          <ChangelogModal 
+            isOpen={showChangelog}
+            onClose={() => setShowChangelog(false)}
+            version={APP_VERSION}
+            changes={APP_CHANGELOG}
+          />
+        </Suspense>
+      )}
       {/* Floating Modern Navigation Dock */}
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1">
         {[

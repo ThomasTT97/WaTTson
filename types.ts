@@ -167,6 +167,9 @@ export interface WeeklyBriefing {
       label: string;
     }[];
     manualOverride?: boolean;
+    isAdditionalSession?: boolean;
+    sessionSlot?: 'am' | 'pm' | 'second';
+    addedAt?: number;
   }[];
 }
 

@@ -17,15 +17,22 @@ import { formatPlannedRideTitle } from './SuggestedWorkoutCard';
 interface WorkoutLibraryProps {
   ftp: number;
   creds: IntervalsCredentials;
-  onApplyAsSuggestion: (workout: LibraryWorkout) => void;
+  hasRideToday?: boolean;
+  onApplyAsSuggestion: (workout: LibraryWorkout, appendAsSecondSession?: boolean) => void;
   onClose: () => void;
   onWorkoutUploaded?: (event: PlannedWorkout) => void;
-  onAddToWeeklyPlan?: (workout: LibraryWorkout, dateStr: string) => void;
+  onAddToWeeklyPlan?: (
+    workout: LibraryWorkout,
+    dateStr: string,
+    skipSuggestionSync?: boolean,
+    appendAsSecondSession?: boolean
+  ) => void;
 }
 
 export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
   ftp = 250,
   creds,
+  hasRideToday = false,
   onApplyAsSuggestion,
   onClose,
   onWorkoutUploaded,
@@ -58,6 +65,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
   const [planAddedSuccess, setPlanAddedSuccess] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [appliedSuccess, setAppliedSuccess] = useState(false);
+  const [addAsSecondSession, setAddAsSecondSession] = useState<boolean>(hasRideToday);
 
   // List of categories in order
   const categories: LibraryWorkout['category'][] = [
@@ -133,10 +141,13 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
         name: workoutName,
         description: selectedWorkout.description,
         date: uploadDate,
+        start_time: addAsSecondSession ? '17:00:00' : '09:00:00',
         type: workoutType,
         moving_time: selectedWorkout.duration_minutes * 60,
         icu_training_load: selectedWorkout.tss,
-        workout_text: workoutText
+        workout_text: workoutText,
+        isSecondSession: addAsSecondSession,
+        sessionSlot: addAsSecondSession ? 'second' : undefined
       });
       if (onWorkoutUploaded) {
         onWorkoutUploaded(uploaded && uploaded.start_date_local ? uploaded : {
@@ -144,14 +155,14 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
           name: workoutName,
           description: workoutText || selectedWorkout.description,
           category: 'WORKOUT',
-          start_date_local: `${uploadDate}T09:00:00`,
+          start_date_local: `${uploadDate}T${addAsSecondSession ? '17:00:00' : '09:00:00'}`,
           type: workoutType,
           moving_time: selectedWorkout.duration_minutes * 60,
           icu_training_load: selectedWorkout.tss
         });
       }
       if (onAddToWeeklyPlan) {
-        onAddToWeeklyPlan(selectedWorkout, uploadDate);
+        onAddToWeeklyPlan(selectedWorkout, uploadDate, false, addAsSecondSession);
       }
       setUploadSuccess(true);
       setTimeout(() => {
@@ -168,7 +179,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
     if (!selectedWorkout || !onAddToWeeklyPlan) return;
     setUploadError(null);
     setUploadSuccess(false);
-    onAddToWeeklyPlan(selectedWorkout, uploadDate);
+    onAddToWeeklyPlan(selectedWorkout, uploadDate, false, addAsSecondSession);
     setPlanAddedSuccess(true);
     setTimeout(() => {
       setPlanAddedSuccess(false);
@@ -177,7 +188,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
 
   const handleApplySuggestion = () => {
     if (!selectedWorkout) return;
-    onApplyAsSuggestion(selectedWorkout);
+    onApplyAsSuggestion(selectedWorkout, addAsSecondSession);
     setAppliedSuccess(true);
     setTimeout(() => {
       setAppliedSuccess(false);
@@ -271,6 +282,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                         onClick={() => {
                           setSelectedWorkout(workout);
                           setActionTab('today');
+                          setAddAsSecondSession(hasRideToday);
                           setUploadError(null);
                           setUploadSuccess(false);
                           setPlanAddedSuccess(false);
@@ -444,18 +456,29 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
 
                 {/* Tab Contents */}
                 {actionTab === 'today' ? (
-                  <div className="animate-in fade-in duration-150">
+                  <div className="space-y-2 animate-in fade-in duration-150">
+                    <label className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-white/[0.02] border border-white/[0.06] cursor-pointer hover:border-white/15 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={addAsSecondSession}
+                        onChange={(e) => setAddAsSecondSession(e.target.checked)}
+                        className="rounded border-white/20 bg-black/40 text-emerald-500 focus:ring-0"
+                      />
+                      <span className="text-[10px] font-medium text-slate-300">
+                        Add as 2nd training today (keep existing/completed ride)
+                      </span>
+                    </label>
                     <button
                       onClick={handleApplySuggestion}
                       className="w-full py-2.5 bg-white hover:bg-slate-200 text-slate-950 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       {appliedSuccess ? (
                         <>
-                          <Check size={12} /> Added to Today&apos;s Plan!
+                          <Check size={12} /> {addAsSecondSession ? 'Added as 2nd Session Today!' : "Added to Today's Plan!"}
                         </>
                       ) : (
                         <>
-                          Set as Today&apos;s Workout <ArrowRight size={11} />
+                          {addAsSecondSession ? 'Add as 2nd Workout Today' : "Set as Today's Workout"} <ArrowRight size={11} />
                         </>
                       )}
                     </button>
@@ -496,6 +519,22 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                       </button>
                     </div>
 
+                    <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.02] border border-white/[0.06] cursor-pointer hover:border-white/15 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={addAsSecondSession}
+                        onChange={(e) => {
+                          setAddAsSecondSession(e.target.checked);
+                          setUploadSuccess(false);
+                          setPlanAddedSuccess(false);
+                        }}
+                        className="rounded border-white/20 bg-black/40 text-emerald-500 focus:ring-0"
+                      />
+                      <span className="text-[10px] font-medium text-slate-300">
+                        Add as 2nd session on this date (keep existing workout)
+                      </span>
+                    </label>
+
                     {onAddToWeeklyPlan && (
                       <button
                         type="button"
@@ -509,7 +548,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                           </>
                         ) : (
                           <>
-                            <Calendar size={11} /> Add to Weekly Plan Only
+                            <Calendar size={11} /> {addAsSecondSession ? 'Add as 2nd Session to Plan Only' : 'Add to Weekly Plan Only'}
                           </>
                         )}
                       </button>

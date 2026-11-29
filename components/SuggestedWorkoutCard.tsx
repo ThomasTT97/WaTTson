@@ -77,7 +77,11 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
       return { name: 'Run', color: 'text-orange-400/60' };
     } else if (lower.includes('swim') || lower.includes('swimming') || lower.includes('pool')) {
       return { name: 'Swim', color: 'text-sky-400/60' };
-    } else if (lower.includes('rest') || lower.includes('recovery') || day.intensity === 'Rest') {
+    } else if (
+      day.intensity === 'Rest' ||
+      (day.duration_target !== undefined && day.duration_target <= 0) ||
+      (lower.includes('rest') && !lower.includes('spin') && !lower.includes('ride'))
+    ) {
       return { name: 'Rest', color: 'text-slate-500/60' };
     }
     return { name: 'Ride', color: 'text-yellow-400/60' };
@@ -218,6 +222,11 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
           }`}>
             {day.intensity}
           </span>
+          {(day.isAdditionalSession || day.sessionSlot === 'second') && (
+            <span className="text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider border border-white/10 bg-white/[0.04] text-slate-300 shrink-0">
+              2nd
+            </span>
+          )}
         </div>
         
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">

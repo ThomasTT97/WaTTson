@@ -115,7 +115,11 @@ export const fetchAthleteId = async (apiKey: string): Promise<string> => {
   }
 };
 
-export const fetchActivities = async (creds: IntervalsCredentials, daysBack: number = 3650): Promise<Activity[]> => {
+export const fetchActivities = async (
+  creds: IntervalsCredentials,
+  daysBack: number = 3650,
+  options?: { cachedActivities?: Activity[]; forceFull?: boolean }
+): Promise<Activity[]> => {
   const { apiKey, athleteId } = creds;
   
   if (apiKey === 'demo') return getMockActivities();
@@ -132,7 +136,23 @@ export const fetchActivities = async (creds: IntervalsCredentials, daysBack: num
   const currentYear = now.getFullYear();
   const oldestAllowedYear = currentYear - Math.ceil(daysBack / 365);
 
+  const cachedList = options?.cachedActivities || [];
+  const canIncremental = !options?.forceFull && cachedList.length > 0;
+  // In Jan/Feb, also refresh the prior year so rides logged around New Year stay fresh
+  const minRefreshYear = canIncremental
+    ? (now.getMonth() < 2 ? currentYear - 1 : currentYear)
+    : oldestAllowedYear;
+
   const activitiesMap = new Map<string, Activity>();
+  if (canIncremental) {
+    cachedList.forEach(item => {
+      if (!item || !item.id) return;
+      const itemYear = item.start_date_local ? parseInt(item.start_date_local.slice(0, 4), 10) : 0;
+      if (itemYear > 0 && itemYear < minRefreshYear) {
+        activitiesMap.set(String(item.id), item);
+      }
+    });
+  }
 
   // Helper to fetch a specific date range with automatic 500-limit sub-division
   const fetchDateRange = async (oldestStr: string, newestStr: string, depth = 0): Promise<Activity[]> => {
@@ -202,38 +222,48 @@ export const fetchActivities = async (creds: IntervalsCredentials, daysBack: num
 
   try {
     let emptyStreak = 0;
+    const yearsToFetch: number[] = [];
+    for (let yr = currentYear; yr >= minRefreshYear; yr--) {
+      yearsToFetch.push(yr);
+    }
 
-    // Fetch year by year backwards, ensuring 2026, 2025, 2024, 2023, 2022, 2021... are all covered
-    for (let yr = currentYear; yr >= oldestAllowedYear; yr--) {
-      const isCurrent = (yr === currentYear);
-      // For current year, buffer forward 2 days to account for UTC vs local offsets
-      const newestStr = isCurrent 
-        ? toLocalDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2))
-        : `${yr}-12-31`;
-      const oldestStr = `${yr}-01-01`;
+    // Fetch in batches of 2 years to cut cold-sync latency while staying gentle on rate limits
+    for (let i = 0; i < yearsToFetch.length; i += 2) {
+      const batch = yearsToFetch.slice(i, i + 2);
+      const batchResults = await Promise.all(
+        batch.map(async (yr) => {
+          const isCurrent = (yr === currentYear);
+          const newestStr = isCurrent
+            ? toLocalDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2))
+            : `${yr}-12-31`;
+          const oldestStr = `${yr}-01-01`;
+          const items = await fetchDateRange(oldestStr, newestStr);
+          return { yr, items };
+        })
+      );
 
-      const yearActivities = await fetchDateRange(oldestStr, newestStr);
-
-      if (yearActivities.length === 0) {
-        // Only trigger empty streak for years prior to 2023 to protect recent athlete history
-        if (yr < 2023) {
-          emptyStreak++;
-          if (emptyStreak >= 3) {
-            // 3 consecutive empty years in the distant past -> reached start of athlete career
-            break;
+      let reachedCareerStart = false;
+      for (const { yr, items } of batchResults) {
+        if (items.length === 0) {
+          if (yr < 2023) {
+            emptyStreak++;
+            if (emptyStreak >= 3) {
+              reachedCareerStart = true;
+            }
           }
+        } else {
+          emptyStreak = 0;
+          items.forEach(item => {
+            if (item && item.id) {
+              activitiesMap.set(String(item.id), item);
+            }
+          });
         }
-      } else {
-        emptyStreak = 0;
-        yearActivities.forEach(item => {
-          if (item && item.id) {
-            activitiesMap.set(String(item.id), item);
-          }
-        });
       }
-
-      // Safe pacing between years
-      await new Promise(resolve => setTimeout(resolve, 80));
+      if (reachedCareerStart) break;
+      if (i + 2 < yearsToFetch.length) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
     }
 
     const allActivities = Array.from(activitiesMap.values());
@@ -253,7 +283,11 @@ export const fetchActivities = async (creds: IntervalsCredentials, daysBack: num
   }
 };
 
-export const fetchWellness = async (creds: IntervalsCredentials, daysBack: number = 3650): Promise<Wellness[]> => {
+export const fetchWellness = async (
+  creds: IntervalsCredentials,
+  daysBack: number = 3650,
+  options?: { cachedWellness?: Wellness[]; forceFull?: boolean }
+): Promise<Wellness[]> => {
   const { apiKey, athleteId } = creds;
   if (apiKey === 'demo') return getMockWellness();
 
@@ -266,57 +300,85 @@ export const fetchWellness = async (creds: IntervalsCredentials, daysBack: numbe
   const now = new Date();
   const currentYear = now.getFullYear();
   const oldestAllowedYear = currentYear - Math.ceil(daysBack / 365);
+
+  const cachedList = options?.cachedWellness || [];
+  const canIncremental = !options?.forceFull && cachedList.length > 0;
+  const minRefreshYear = canIncremental
+    ? (now.getMonth() < 2 ? currentYear - 1 : currentYear)
+    : oldestAllowedYear;
   
   const wellnessMap = new Map<string, Wellness>();
+  if (canIncremental) {
+    cachedList.forEach(item => {
+      if (!item || !item.date) return;
+      const itemYear = parseInt(item.date.slice(0, 4), 10);
+      if (itemYear > 0 && itemYear < minRefreshYear) {
+        wellnessMap.set(item.date, item);
+      }
+    });
+  }
 
   try {
     let emptyStreak = 0;
+    const yearsToFetch: number[] = [];
+    for (let yr = currentYear; yr >= minRefreshYear; yr--) {
+      yearsToFetch.push(yr);
+    }
 
-    for (let yr = currentYear; yr >= oldestAllowedYear; yr--) {
-      const isCurrent = (yr === currentYear);
-      const newestStr = isCurrent 
-        ? toLocalDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2))
-        : `${yr}-12-31`;
-      const oldestStr = `${yr}-01-01`;
-      
-      const url = `/api/v1/athlete/${athleteId}/wellness?oldest=${oldestStr}&newest=${newestStr}&_t=${Date.now()}`;
-      
-      let rateLimitRetries = 0;
-      while (rateLimitRetries < 3) {
-        try {
-          const response = await intervalsFetch(url, { method: 'GET', headers });
-          if (response.ok) {
-            const data = await response.json();
-            if (Array.isArray(data)) {
-              if (data.length === 0) {
-                if (yr < 2023) {
-                  emptyStreak++;
-                  if (emptyStreak >= 3) break;
-                }
+    for (let i = 0; i < yearsToFetch.length; i += 2) {
+      const batch = yearsToFetch.slice(i, i + 2);
+      const batchResults = await Promise.all(
+        batch.map(async (yr) => {
+          const isCurrent = (yr === currentYear);
+          const newestStr = isCurrent
+            ? toLocalDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2))
+            : `${yr}-12-31`;
+          const oldestStr = `${yr}-01-01`;
+          const url = `/api/v1/athlete/${athleteId}/wellness?oldest=${oldestStr}&newest=${newestStr}&_t=${Date.now()}`;
+
+          let rateLimitRetries = 0;
+          while (rateLimitRetries < 3) {
+            try {
+              const response = await intervalsFetch(url, { method: 'GET', headers });
+              if (response.ok) {
+                const data = await response.json();
+                return { yr, data: Array.isArray(data) ? data : [] };
+              } else if (response.status === 429) {
+                rateLimitRetries++;
+                await new Promise(resolve => setTimeout(resolve, 1500 * rateLimitRetries));
+                continue;
               } else {
-                emptyStreak = 0;
-                data.forEach(item => {
-                  if (item && item.date) {
-                    wellnessMap.set(item.date, item);
-                  }
-                });
+                return { yr, data: [] };
               }
+            } catch {
+              rateLimitRetries++;
+              await new Promise(resolve => setTimeout(resolve, 1000 * rateLimitRetries));
             }
-            break;
-          } else if (response.status === 429) {
-            rateLimitRetries++;
-            await new Promise(resolve => setTimeout(resolve, 1500 * rateLimitRetries));
-            continue;
-          } else {
-            break;
           }
-        } catch {
-          rateLimitRetries++;
-          await new Promise(resolve => setTimeout(resolve, 1000 * rateLimitRetries));
+          return { yr, data: [] };
+        })
+      );
+
+      let reachedEnd = false;
+      for (const { yr, data } of batchResults) {
+        if (data.length === 0) {
+          if (yr < 2023) {
+            emptyStreak++;
+            if (emptyStreak >= 3) reachedEnd = true;
+          }
+        } else {
+          emptyStreak = 0;
+          data.forEach(item => {
+            if (item && item.date) {
+              wellnessMap.set(item.date, item);
+            }
+          });
         }
       }
-
-      await new Promise(resolve => setTimeout(resolve, 80));
+      if (reachedEnd) break;
+      if (i + 2 < yearsToFetch.length) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
     }
     
     return Array.from(wellnessMap.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -1190,36 +1252,47 @@ export const fetchPowerCurve = async (creds: IntervalsCredentials, year: number)
 export const getAnnualPowerCurves = async (creds: IntervalsCredentials, yearsCount: number = 6): Promise<any[]> => {
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: yearsCount }, (_, i) => currentYear - i);
-  const results = [];
+  const results: any[] = [];
 
   const durations = [1, 5, 10, 20, 30, 60, 120, 180, 240, 300, 480, 600, 1200, 1800, 2700, 3600, 5400, 7200, 10800];
 
-  for (const year of years) {
-    try {
-      const rawData = await fetchPowerCurve(creds, year);
-      const data = Array.isArray(rawData) ? rawData[0] : (rawData?.curves ? rawData.curves[0] : rawData);
+  for (let i = 0; i < years.length; i += 3) {
+    const batch = years.slice(i, i + 3);
+    const batchResults = await Promise.all(
+      batch.map(async (year) => {
+        try {
+          const rawData = await fetchPowerCurve(creds, year);
+          const data = Array.isArray(rawData) ? rawData[0] : (rawData?.curves ? rawData.curves[0] : rawData);
 
-      if (data && data.watts && data.secs) {
-        const bests = durations.map(d => {
-          let idx = data.secs.indexOf(d);
-          if (idx === -1) {
-            idx = data.secs.findIndex((s: number) => s >= d);
+          if (data && data.watts && data.secs) {
+            const bests = durations.map(d => {
+              let idx = data.secs.indexOf(d);
+              if (idx === -1) {
+                idx = data.secs.findIndex((s: number) => s >= d);
+              }
+              return {
+                duration: d,
+                watts: idx !== -1 ? Math.round(data.watts[idx]) : 0
+              };
+            });
+            return { year, bests };
+          } else if (creds.apiKey === 'demo') {
+            return { year, bests: getMockPowerBests(year) };
           }
-          return {
-            duration: d,
-            watts: idx !== -1 ? Math.round(data.watts[idx]) : 0
-          };
-        });
-        results.push({ year, bests });
-      } else if (creds.apiKey === 'demo') {
-        results.push({ year, bests: getMockPowerBests(year) });
-      }
-    } catch (e) {
-      console.warn(`Failed to fetch power curve for ${year}, skipping:`, e);
+        } catch (e) {
+          console.warn(`Failed to fetch power curve for ${year}, skipping:`, e);
+        }
+        return null;
+      })
+    );
+    batchResults.forEach(r => {
+      if (r) results.push(r);
+    });
+    if (creds.apiKey !== 'demo' && i + 3 < years.length) {
+      await new Promise(r => setTimeout(r, 60));
     }
-    if (creds.apiKey !== 'demo') await new Promise(r => setTimeout(r, 120));
   }
-  return results;
+  return results.sort((a, b) => b.year - a.year);
 };
 
 export const getSportGroup = (sportType?: string): 'cycling' | 'running' | 'swimming' | 'other' => {
@@ -1238,15 +1311,16 @@ export const getSportGroup = (sportType?: string): 'cycling' | 'running' | 'swim
 
 export const uploadWorkout = async (
   creds: IntervalsCredentials, 
-  workout: { name: string; description: string; date: string; start_time?: string; type?: string; moving_time?: number; icu_training_load?: number; workout_text?: string; replaceExisting?: boolean }
+  workout: { name: string; description: string; date: string; start_time?: string; type?: string; moving_time?: number; icu_training_load?: number; workout_text?: string; replaceExisting?: boolean; isSecondSession?: boolean; sessionSlot?: 'am' | 'pm' | 'second' }
 ): Promise<any> => {
+  const defaultStartTime = (workout.isSecondSession || workout.sessionSlot === 'second' || workout.sessionSlot === 'pm') ? '17:00:00' : '09:00:00';
   if (creds.apiKey === 'demo') {
     return {
       id: `demo-${Date.now()}`,
       name: workout.name,
       description: workout.workout_text || workout.description,
       category: 'WORKOUT',
-      start_date_local: `${workout.date}T${workout.start_time || '09:00:00'}`,
+      start_date_local: `${workout.date}T${workout.start_time || defaultStartTime}`,
       type: workout.type || 'Ride',
       moving_time: workout.moving_time || 3600,
       icu_training_load: workout.icu_training_load || 50
@@ -1275,7 +1349,7 @@ export const uploadWorkout = async (
     ? (cleanNotes && cleanNotes !== cleanStepsText ? `${cleanNotes}\n\n${cleanStepsText}` : cleanStepsText)
     : cleanNotes;
 
-  const timePart = workout.start_time || '09:00:00';
+  const timePart = workout.start_time || defaultStartTime;
   const body = {
     category: 'WORKOUT',
     start_date_local: `${workout.date}T${timePart}`,
@@ -1302,6 +1376,8 @@ export const uploadWorkout = async (
           const pushingNameLower = (workout.name || '').toLowerCase();
           const isPushingCommuteAm = pushingNameLower.includes('commute am') || pushingNameLower.includes('morning commute');
           const isPushingCommutePm = pushingNameLower.includes('commute pm') || pushingNameLower.includes('afternoon commute') || pushingNameLower.includes('evening commute');
+          const pushingHour = parseInt(timePart.slice(0, 2), 10) || 9;
+          const isPushingSecondSlot = Boolean(workout.isSecondSession || workout.sessionSlot === 'second' || workout.sessionSlot === 'pm' || isPushingCommutePm || pushingHour >= 14);
 
           const matchingPlannedWorkouts = events.filter((e: any) => {
             if (!e || e.id == null) return false;
@@ -1314,12 +1390,18 @@ export const uploadWorkout = async (
             const eventSportGroup = e.type ? getSportGroup(e.type) : targetSportGroup;
             if (eventSportGroup !== targetSportGroup) return false;
 
-            // For AM/PM commute double-days, avoid removing the opposite commute slot
+            // Keep slot 1 (AM/primary) and slot 2 (PM/additional session) independent so double-training days don't overwrite each other
             const existingNameLower = (e.name || '').toLowerCase();
             if (isPushingCommuteAm && (existingNameLower.includes('commute pm') || existingNameLower.includes('evening') || existingNameLower.includes('afternoon'))) {
               return false;
             }
             if (isPushingCommutePm && (existingNameLower.includes('commute am') || existingNameLower.includes('morning'))) {
+              return false;
+            }
+            const timeMatch = String(e.start_date_local || '').match(/T(\d{2}):/);
+            const eventHour = timeMatch ? parseInt(timeMatch[1], 10) : 9;
+            const isExistingSecondSlot = existingNameLower.includes('commute pm') || existingNameLower.includes('afternoon') || existingNameLower.includes('evening') || eventHour >= 14;
+            if (isPushingSecondSlot !== isExistingSecondSlot) {
               return false;
             }
             return true;

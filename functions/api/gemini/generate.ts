@@ -1,4 +1,15 @@
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
+import {
+  ALLOWED_GEMINI_MODELS,
+  buildSafeModelConfig,
+  checkSlidingRateLimit,
+  clearModelCooldown,
+  getClientIp,
+  getOrderedModels,
+  markModelRateLimited,
+  validateOrigin,
+  validateWattsonClient
+} from '../../../lib/cfProxyHelpers';
 
 interface PagesContext {
   request: Request;
@@ -6,36 +17,32 @@ interface PagesContext {
   params: Record<string, string | string[]>;
 }
 
+const GEMINI_RATE_LIMITS = {
+  shortWindowMs: 60 * 1000,
+  shortMax: 25,
+  longWindowMs: 15 * 60 * 1000,
+  longMax: 60
+};
+
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   try {
-    // Origin verification
-    const origin = context.request.headers.get('origin') || context.request.headers.get('referer');
-    if (origin) {
-      try {
-        const parsed = new URL(origin);
-        if (!parsed.hostname.endsWith('.pages.dev') && !parsed.hostname.endsWith('.run.app') && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
-          return new Response(
-            JSON.stringify({ error: 'Access denied: Invalid request origin.' }),
-            { status: 403, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-      } catch {
-        return new Response(
-          JSON.stringify({ error: 'Access denied: Malformed origin header.' }),
-          { status: 403, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-    }
+    const originCheck = validateOrigin(context.request);
+    if (!originCheck.ok) return originCheck.response;
 
-    // Client signature verification
-    const clientHeader = context.request.headers.get('x-wattson-client');
-    const appIdHeader = context.request.headers.get('x-wattson-app-id');
-    const authHeader = context.request.headers.get('authorization');
-    const EXPECTED_APP_ID = 'c1b22b2d-9717-465e-bcf5-f44e5221095e';
-    if ((!clientHeader || appIdHeader !== EXPECTED_APP_ID) && !authHeader) {
+    const clientCheck = validateWattsonClient(context.request);
+    if (clientCheck) return clientCheck;
+
+    const rateCheck = checkSlidingRateLimit('gemini', getClientIp(context.request), GEMINI_RATE_LIMITS);
+    if (!rateCheck.allowed) {
       return new Response(
-        JSON.stringify({ error: 'Direct access forbidden. Requests must originate from the waTTson client.' }),
-        { status: 403, headers: { 'Content-Type': 'application/json' } }
+        JSON.stringify({ error: 'Too many coaching requests. Please take a breather and try again shortly.' }),
+        {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            'Retry-After': String(rateCheck.retryAfterSec || 60)
+          }
+        }
       );
     }
 
@@ -49,7 +56,6 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       );
     }
 
-    // Guard against oversized prompt payloads
     const payloadStr = JSON.stringify(params);
     if (payloadStr.length > 120000) {
       return new Response(
@@ -77,31 +83,14 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       }
     });
 
-    const allowedModels = ['gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash'];
-    const models = options?.preferFlashLite === false
-      ? ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
-      : ['gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+    const models = getOrderedModels(options?.preferFlashLite);
 
     let lastError: any = null;
     let authErrorMessage: string | null = null;
     for (const model of models) {
+      if (!(ALLOWED_GEMINI_MODELS as readonly string[]).includes(model)) continue;
       try {
-        const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
-        const thinkingLevel = model === 'gemini-3.1-flash-lite'
-          ? (userThinkingLevel || ThinkingLevel.MINIMAL)
-          : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
-
-        const safeConfig: Record<string, any> = {
-          ...(params?.config || {}),
-          thinkingConfig: { thinkingLevel }
-        };
-
-        if (model.startsWith('gemini-3.8') || model.startsWith('gemini-4')) {
-          delete safeConfig.temperature;
-          delete safeConfig.topP;
-          delete safeConfig.topK;
-          delete safeConfig.candidateCount;
-        }
+        const safeConfig = buildSafeModelConfig(model, params, options);
 
         const response = await ai.models.generateContent({
           ...(params || {}),
@@ -109,8 +98,14 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           config: safeConfig
         });
 
+        const text = response.text;
+        if (!text || !text.trim()) {
+          throw new Error(`Model ${model} returned an empty response.`);
+        }
+
+        clearModelCooldown(model);
         return new Response(
-          JSON.stringify({ text: response.text }),
+          JSON.stringify({ text }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       } catch (err: any) {
@@ -123,6 +118,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         if (err?.status === 403 || raw.includes('PERMISSION_DENIED')) {
           authErrorMessage = 'Gemini API permission denied. Please verify your API key in Settings > Secrets.';
           break;
+        }
+        if (err?.status === 429 || err?.code === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
+          markModelRateLimited(model);
         }
         continue;
       }

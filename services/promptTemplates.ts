@@ -326,7 +326,9 @@ export const getWeeklyBriefingPrompt = (p: WeeklyBriefingParams): string => {
        - Threshold (Zone 4, 90-105% FTP / Zone 4 HR): A single block/rep can NEVER exceed 20 minutes (standard is 8-15 minutes).
        - Sweet Spot / Tempo (Zone 3, 75-90% FTP / Zone 3 HR): A single block/rep can NEVER exceed 30 minutes.
     10. WORKOUT STEPS EFFICIENCY: Keep "workout_steps" concise to 3-5 structured steps per active workout (e.g. Warmup, Key Interval set, Cooldown). Do NOT output 10+ granular micro-steps; the app client automatically post-processes interval sets.
-    11. COMMUTE DAYS: If the user indicates they have a commute on a specific day, you MUST schedule TWO separate workout sessions for that day. Name the FIRST commute session "Commute AM" (morning commute) and the SECOND commute session "Commute PM" (afternoon/evening commute). Return these as two separate day objects in the "days" array with identical date strings. INTEGRATE any planned intensity or interval training for that day DIRECTLY into the commute sessions rather than scheduling a third, separate workout.
+    11. COMMUTE & DOUBLE-TRAINING DAYS:
+       - If the user indicates they have a commute on a specific day, you MUST schedule TWO separate workout sessions for that day ("Commute AM" and "Commute PM") as two separate day objects in "days" with identical date strings, integrating any planned intensity directly into the commutes.
+       - If CUSTOM DIRECTIVES explicitly specifies a [SECOND / ADDITIONAL SESSION ON SAME DAY] for a day (e.g. Today after already completing a ride), you MUST return TWO separate day objects in "days" for that same calendar date: keep the first/completed workout in slot 1 and include the requested second workout in slot 2.
     12. ${hrGuideline}
     13. ${triathlonGuideline}
     14. Return JSON with phase, focus, outlook_summary, days[].`;
@@ -431,9 +433,9 @@ export const getChatMessagePrompt = (p: ChatMessageParams): string => {
        - ALWAYS check [COMPLETED ACTIVITIES TODAY] first.
        - IF THE USER HAS ALREADY COMPLETED A RIDE TODAY:
          1. Acknowledge and quote their completed session(s) today specifically (e.g. mention duration, TSS, power/intensity, or workout type).
-         2. DEFAULT TO RECOVERY / NO SECOND RIDE: In standard cycling methodology, one quality training session per day is optimal. Recommend resting, rehydrating, fueling, and recovering for tomorrow's planned session.
-         3. STRICT CONDITION FOR SECOND RIDE: ONLY suggest doing another training ride on the same day if it is EXPLICITLY requested by the user, OR if doing a double session is genuinely a good idea and physiologically sound (for example: if today's completed ride was merely a very short, low-TSS commute or active recovery spin under 20-30 TSS, and athlete readiness is high, or if they have a planned return commute).
-         4. MANDATORY "WHY" JUSTIFICATION: If (and only if) you suggest another ride today, you MUST explicitly explain to the user WHY doing another session today is a good idea in this specific case. If a second ride is NOT a good idea, clearly explain why resting now will optimize their adaptation and protect tomorrow's performance.
+         2. DEFAULT TO RECOVERY / NO SECOND RIDE (UNLESS REQUESTED): When merely asked "what should I do today?", in standard cycling methodology one quality training session per day is optimal. Recommend resting, rehydrating, fueling, and recovering for tomorrow's planned session.
+         3. WHEN USER EXPLICITLY REQUESTS A SECOND TRAINING TODAY (e.g. "plan a second ride today", "I want to do another workout", "add an evening spin"): Honor the request! Design an appropriate second session (default to an easy 30-45m Recovery Spin or light Zone 2 unless they explicitly ask for a specific workout/intensity), briefly note the fatigue/recovery trade-off, and immediately schedule it with the [UPDATE_PLAN: ...] tag as a SECOND session without erasing their completed morning ride.
+         4. MANDATORY "WHY" JUSTIFICATION: Whether suggesting a second session (when requested or physiologically justified, e.g., very low TSS < 25-30 or return commute) or advising rest, explain clearly why that choice fits their physiological state and tomorrow's plan.
        - IF THE USER HAS NOT COMPLETED A RIDE TODAY:
          State what is scheduled on the training plan for today, citing the duration, intensity, and purpose based on their readiness score (${p.readiness}/10), recent load (${p.recentLoad} TSS), and goal ("${p.goal}").
 
@@ -469,6 +471,7 @@ export const getChatMessagePrompt = (p: ChatMessageParams): string => {
       - Ensure any interval structure you describe matches the requested total duration accurately (including warm-up, work/recovery intervals, and cool-down summing to the requested duration).
       - Append the hidden tag at the very end of your message in the exact format: [UPDATE_PLAN: actual technical directive for the weekly builder].
       - The technical directive inside the tag MUST be in English and include both duration and workout type, e.g.: [UPDATE_PLAN: Schedule a 60m VO2 Max Intervals workout for Today (${p.dayOfWeek}, ${p.todayIso})].
+      - For a SECOND workout on the same day (when the athlete already completed or has another workout planned that day), use the exact format: [UPDATE_PLAN: Add a second workout for Today (${p.dayOfWeek}, ${p.todayIso}): 45m Recovery Spin] — include ONLY the NEW second workout's duration and type inside [UPDATE_PLAN: ...], never mention the duration of the earlier completed ride inside the tag.
 
     STEP 3: USER DECLINES OR REQUESTS MODIFICATION
     - If the user declines, do NOT update the plan and offer an alternative proposal.

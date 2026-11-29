@@ -94,6 +94,69 @@ const safeParseJSON = (text: string | undefined): any => {
 /**
  * Caching utilities to optimize performance and reduce AI costs.
  */
+const inFlightAiRequests = new Map<string, Promise<any>>();
+
+const withInFlightDedup = <T>(key: string, runner: () => Promise<T>): Promise<T> => {
+  const existing = inFlightAiRequests.get(key);
+  if (existing) return existing as Promise<T>;
+  const promise = runner().finally(() => {
+    if (inFlightAiRequests.get(key) === promise) {
+      inFlightAiRequests.delete(key);
+    }
+  });
+  inFlightAiRequests.set(key, promise);
+  return promise;
+};
+
+export const pruneStaleAiCaches = (aggressive = false) => {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - (aggressive ? 0 : 2));
+    const cutoffStr = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, '0')}-${String(cutoff.getDate()).padStart(2, '0')}`;
+
+    const feedbackKeys: string[] = [];
+    const keysToRemove: string[] = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+
+      const suggMatch = k.match(/^wattson_suggestion_(\d{4}-\d{2}-\d{2})_/);
+      if (suggMatch && suggMatch[1] < cutoffStr) {
+        keysToRemove.push(k);
+        continue;
+      }
+
+      const weeklyMatch = k.match(/^wattson_weekly_v4_(\d{4}-\d{2}-\d{2})_/);
+      if (weeklyMatch && weeklyMatch[1] < cutoffStr) {
+        keysToRemove.push(k);
+        continue;
+      }
+
+      if (k.startsWith('wattson_feedback_v11_')) {
+        feedbackKeys.push(k);
+      }
+    }
+
+    const maxFeedbackKeep = aggressive ? 10 : 30;
+    if (feedbackKeys.length > maxFeedbackKeep) {
+      const excess = feedbackKeys.length - maxFeedbackKeep;
+      for (let i = 0; i < excess; i++) {
+        keysToRemove.push(feedbackKeys[i]);
+      }
+    }
+
+    keysToRemove.forEach(k => {
+      try {
+        localStorage.removeItem(k);
+      } catch {}
+    });
+  } catch {}
+};
+
+let hasPrunedThisSession = false;
+
 const getCache = (key: string): any | null => {
   try {
     const saved = localStorage.getItem(key);
@@ -103,9 +166,19 @@ const getCache = (key: string): any | null => {
 };
 
 const setCache = (key: string, data: any) => {
+  if (!hasPrunedThisSession) {
+    hasPrunedThisSession = true;
+    pruneStaleAiCaches(false);
+  }
+  const serialized = JSON.stringify(data);
   try {
-    localStorage.setItem(key, JSON.stringify(data));
-  } catch {}
+    localStorage.setItem(key, serialized);
+  } catch {
+    pruneStaleAiCaches(true);
+    try {
+      localStorage.setItem(key, serialized);
+    } catch {}
+  }
 };
 
 /**
@@ -387,6 +460,8 @@ export const getRideFeedback = async (
   const cached = force ? null : getCache(cacheKey);
   if (cached) return cached;
 
+  return withInFlightDedup(`${force ? 'force:' : ''}${cacheKey}`, async () => {
+
   let lapsCtx = "No specific device laps recorded. Please analyze the overall session metrics (duration, power, NP, intensity, max power spikes) to deduce if there were structured efforts, power surges, or steady state riding.";
 
   const detectedRideType = detectIntervalsFromLaps(activity, effectiveIntervals) || undefined;
@@ -544,6 +619,7 @@ export const getRideFeedback = async (
   }
   setCache(cacheKey, result);
   return result;
+  });
 };
 
 /**
@@ -569,6 +645,8 @@ export const getDailySuggestion = async (
   const cacheKey = `wattson_suggestion_${targetStr}_${userGoal || 'default'}_${methodology || 'polarized'}_${trainingMode}_${schedKeySuffix}`;
   const cached = getCache(cacheKey);
   if (cached) return cached;
+
+  return withInFlightDedup(cacheKey, async () => {
 
   const actsByDate = new Map<string, Activity[]>();
   recentActivities.forEach(a => {
@@ -833,6 +911,7 @@ export const getDailySuggestion = async (
   }
   setCache(cacheKey, result);
   return result;
+  });
 };
 
 export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: string | null, trainingMode: TrainingMode = 'cycling'): WeeklyBriefing => {
@@ -863,12 +942,50 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
     return detailedSchedule.byDate[iso] || (token ? detailedSchedule.byWeekday[token] : null) || null;
   };
 
+  const resolveAdditionalRuleForDay = (dayStr: string, fallbackIdx: number, extraSlotIdx: number) => {
+    if (!detailedSchedule) return null;
+    const parsedDate = parseBriefingDayDate(dayStr, todayMid);
+    const resolvedDate = parsedDate || new Date(todayMid.getFullYear(), todayMid.getMonth(), todayMid.getDate() + fallbackIdx);
+    const iso = `${resolvedDate.getFullYear()}-${String(resolvedDate.getMonth() + 1).padStart(2, '0')}-${String(resolvedDate.getDate()).padStart(2, '0')}`;
+    const token = normalizeWeekdayToken(dayStr) || weekdayShorts[resolvedDate.getDay()];
+    const byDateArr = detailedSchedule.additionalByDate?.[iso];
+    if (byDateArr && byDateArr[extraSlotIdx]) return byDateArr[extraSlotIdx];
+    const byWeekdayArr = token ? detailedSchedule.additionalByWeekday?.[token] : undefined;
+    if (byWeekdayArr && byWeekdayArr[extraSlotIdx]) return byWeekdayArr[extraSlotIdx];
+    return null;
+  };
+
+  // Track calendar date occurrences in Pass 1 so second/additional same-day entries aren't clobbered by primary day rules
+  const seenDatesInPass1 = new Map<string, number>();
+  let fallbackDateOffsetInPass1 = 0;
+  let prevDayStrInPass1 = '';
+
   // Pass 1: Normalize durations, units, and weekday vs weekend duration caps
   let normalizedDays = briefing.days.map((day, idx) => {
-    const customRule = resolveRuleForDay(day.day, idx);
+    if (idx > 0) {
+      const curNorm = (day.day || '').trim().toLowerCase();
+      const prevNorm = prevDayStrInPass1.trim().toLowerCase();
+      if (curNorm !== prevNorm) {
+        fallbackDateOffsetInPass1 += 1;
+      }
+    }
+    prevDayStrInPass1 = day.day || '';
+
+    const parsedDate = parseBriefingDayDate(day.day, todayMid);
+    const resolvedDate = parsedDate || new Date(todayMid.getFullYear(), todayMid.getMonth(), todayMid.getDate() + fallbackDateOffsetInPass1);
+    const iso = `${resolvedDate.getFullYear()}-${String(resolvedDate.getMonth() + 1).padStart(2, '0')}-${String(resolvedDate.getDate()).padStart(2, '0')}`;
+    const occurrenceCount = seenDatesInPass1.get(iso) || 0;
+    seenDatesInPass1.set(iso, occurrenceCount + 1);
+
+    const isCommute = (day.day || '').toLowerCase().includes('commute') || (day.focus || '').toLowerCase().includes('commute');
+    const isAdditionalEntry = Boolean(day.isAdditionalSession) || day.sessionSlot === 'second' || (occurrenceCount > 0 && !isCommute);
+    const customRule = day.manualOverride
+      ? null
+      : isAdditionalEntry
+        ? resolveAdditionalRuleForDay(day.day, fallbackDateOffsetInPass1, Math.max(0, occurrenceCount - 1))
+        : (occurrenceCount === 0 ? resolveRuleForDay(day.day, fallbackDateOffsetInPass1) : null);
 
     let isRest = day.intensity === 'Rest' || (day.focus || '').toLowerCase().includes('rest') || (day.focus || '').toLowerCase().includes('off');
-    const isCommute = (day.day || '').toLowerCase().includes('commute') || (day.focus || '').toLowerCase().includes('commute');
     const isWeekend = /sat|sun|za|zo/i.test(day.day || '');
     
     let targetDuration = day.duration_target;
@@ -950,10 +1067,12 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
       ...day,
       focus: workoutFocus,
       duration_target: targetDuration,
-      intensity: currentIntensity
+      intensity: currentIntensity,
+      ...(isAdditionalEntry ? { isAdditionalSession: true, sessionSlot: day.sessionSlot || ('second' as const) } : {}),
+      ...(customRule?.addedAt !== undefined ? { addedAt: customRule.addedAt } : (day.addedAt !== undefined ? { addedAt: day.addedAt } : {}))
     };
 
-    if (!isRest && !isCommute) {
+    if (!isRest && !isCommute && !day.manualOverride) {
       const matched = matchWorkoutToLibrary(currentDay.focus || '', targetDuration, currentDay.intensity || 'Medium');
       const requestedType = customRule?.workoutType || detectWorkoutFocusType(currentDay.focus);
       const matchedType = matched ? detectWorkoutFocusType(`${matched.category} ${matched.title}`) : undefined;
@@ -1002,9 +1121,9 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
         const totalStepDur = finalSteps.reduce((sum, s) => sum + s.duration, 0);
         if (totalStepDur !== targetDuration && finalSteps.length > 0) {
           const lastFillerIdx = [...finalSteps].reverse().findIndex(s => (s.target_pct || 0) <= 0.75);
-          const idx = lastFillerIdx !== -1 ? finalSteps.length - 1 - lastFillerIdx : finalSteps.length - 1;
-          finalSteps[idx].duration = Math.max(1, finalSteps[idx].duration + (targetDuration - totalStepDur));
-          finalSteps[idx].label = finalSteps[idx].label.replace(/^\d+m/, `${finalSteps[idx].duration}m`);
+          const fixIdx = lastFillerIdx !== -1 ? finalSteps.length - 1 - lastFillerIdx : finalSteps.length - 1;
+          finalSteps[fixIdx].duration = Math.max(1, finalSteps[fixIdx].duration + (targetDuration - totalStepDur));
+          finalSteps[fixIdx].label = finalSteps[fixIdx].label.replace(/^\d+m/, `${finalSteps[fixIdx].duration}m`);
         }
 
         return {
@@ -1055,9 +1174,9 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
     const next = normalizedDays[i + 1];
     if (!current || !next) continue;
 
-    const hasCustomForCurrent = Boolean(resolveRuleForDay(current.day, i));
-    const hasCustomForNext = Boolean(resolveRuleForDay(next.day, i + 1));
-    // Do not alter or downscale sessions that match user-defined availability schedule rules
+    const hasCustomForCurrent = Boolean(resolveRuleForDay(current.day, i) || current.isAdditionalSession || current.manualOverride);
+    const hasCustomForNext = Boolean(resolveRuleForDay(next.day, i + 1) || next.isAdditionalSession || next.manualOverride);
+    // Do not alter or downscale sessions that match user-defined availability schedule rules or explicit 2nd/manual sessions
     if (hasCustomForCurrent || hasCustomForNext) {
       continue;
     }
@@ -1174,6 +1293,16 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
     };
 
     if (isRecoverySession(current) && isRecoverySession(next)) {
+      const nextHasCustomOrAdditional = Boolean(
+        next.isAdditionalSession ||
+        next.sessionSlot === 'second' ||
+        next.manualOverride ||
+        resolveAdditionalRuleForDay(next.day, i + 1, 0) ||
+        resolveRuleForDay(next.day, i + 1)
+      );
+      if (nextHasCustomOrAdditional) {
+        continue;
+      }
       // Convert the second recovery ride into an Aerobic Zone 2 Endurance Ride
       const matchedEndurance = matchWorkoutToLibrary('Zone 2 Endurance', 60, 'Easy') || matchWorkoutToLibrary('Aerobic Foundation', 60, 'Easy');
       if (matchedEndurance) {
@@ -1258,6 +1387,8 @@ export const getWeeklyBriefing = async (
     const cached = getCache(cacheKey);
     if (cached) return normalizeBriefingDays(cached, planContext, trainingMode);
   }
+
+  return withInFlightDedup(`${force ? 'force:' : ''}${cacheKey}`, async () => {
 
   const latestWellness = wellness[wellness.length - 1];
   const stats = `CTL: ${latestWellness?.ctl || 0}, TSB: ${latestWellness?.tsb || 0}, ATL: ${latestWellness?.atl || 0}`;
@@ -1444,6 +1575,7 @@ export const getWeeklyBriefing = async (
   result.ftp = ftp || 250;
   setCache(cacheKey, result);
   return result;
+  });
 };
 
 /**
@@ -1903,12 +2035,29 @@ POWER MILESTONES & SPIKES:
         return `- "${day.focus}" (Target Duration: ${day.duration_target}m, Target TSS: ${day.load_target || 'N/A'}, Intensity: ${day.intensity}).${stepsDesc} Purpose: "${day.why}"`;
       });
 
+      const activePlannedWorkouts = todayPlannedDays.filter(({ day }) => {
+        const isRest = day.intensity === 'Rest' || (day.focus || '').toLowerCase().includes('rest') || (day.duration_target || 0) <= 0;
+        return !isRest;
+      });
+      const latestTodayActMs = todayActivities.reduce((mx, a) => {
+        const t = new Date(a.start_date_local).getTime();
+        return Number.isFinite(t) ? Math.max(mx, t) : mx;
+      }, 0);
+      const pendingAddedWorkouts = activePlannedWorkouts.filter(({ day }) => {
+        if (typeof day.addedAt === 'number' && latestTodayActMs > 0) {
+          return day.addedAt > latestTodayActMs;
+        }
+        return false;
+      });
+
       let statusNote = "";
       if (hasCompletedRideToday) {
-        if (todayActivities.length >= todayPlannedDays.length) {
+        if (pendingAddedWorkouts.length > 0) {
+          statusNote = ` (Status: ${todayActivities.length} session completed today; ${pendingAddedWorkouts.length} requested additional session(s) STILL ON DECK for today: ${pendingAddedWorkouts.map(p => p.day.focus).join(', ')})`;
+        } else if (todayActivities.length >= activePlannedWorkouts.length) {
           statusNote = " (Status: Athlete already rode today; planned training completed or accounted for)";
         } else {
-          statusNote = ` (Status: ${todayActivities.length} session done, ${todayPlannedDays.length - todayActivities.length} remaining planned)`;
+          statusNote = ` (Status: ${todayActivities.length} session done, ${activePlannedWorkouts.length - todayActivities.length} remaining planned)`;
         }
       } else {
         statusNote = " (Status: NOT YET COMPLETED. This session is on deck for today)";
@@ -2092,8 +2241,8 @@ POWER MILESTONES & SPIKES:
     ftp: context.ftp
   });
 
-  // Keep recent 24 messages and annotate turns from earlier calendar days so old dates never bleed into today
-  const recentHistory = history.slice(-24);
+  // Keep recent 24 non-empty messages and annotate turns from earlier calendar days so old dates never bleed into today
+  const recentHistory = history.filter(m => m.text && m.text.trim().length > 0).slice(-24);
   const contents = recentHistory.map(m => {
     let text = m.text || '';
     if (m.timestamp) {
@@ -2154,7 +2303,14 @@ POWER MILESTONES & SPIKES:
       });
 
       if (!response.ok || !response.body) {
-        throw new Error(`Streaming failed (${response.status})`);
+        let serverErrMsg = `Streaming failed (${response.status})`;
+        try {
+          const errJson = await response.json();
+          if (errJson?.error) serverErrMsg = String(errJson.error);
+        } catch {}
+        const err: any = new Error(serverErrMsg);
+        err.status = response.status;
+        throw err;
       }
 
       const reader = response.body.getReader();
@@ -2174,7 +2330,10 @@ POWER MILESTONES & SPIKES:
           if (!trimmed || !trimmed.startsWith('data:')) continue;
           const dataStr = trimmed.substring(5).trim();
           if (dataStr === '[DONE]') {
-            return accumulatedText;
+            if (accumulatedText.trim().length > 0) {
+              return accumulatedText;
+            }
+            throw new Error('Empty stream response.');
           }
           try {
             const parsed = JSON.parse(dataStr);
@@ -2182,7 +2341,30 @@ POWER MILESTONES & SPIKES:
               accumulatedText += parsed.text;
               onChunk(parsed.text);
             } else if (parsed.error) {
-              throw new Error(parsed.error);
+              const sseErr: any = new Error(parsed.error);
+              if (parsed.status) sseErr.status = parsed.status;
+              throw sseErr;
+            }
+          } catch (e: any) {
+            if (e.message && e.message !== 'Unexpected end of JSON input') {
+              throw e;
+            }
+          }
+        }
+      }
+
+      if (buffer.trim().startsWith('data:')) {
+        const dataStr = buffer.trim().substring(5).trim();
+        if (dataStr && dataStr !== '[DONE]') {
+          try {
+            const parsed = JSON.parse(dataStr);
+            if (parsed.text) {
+              accumulatedText += parsed.text;
+              onChunk(parsed.text);
+            } else if (parsed.error) {
+              const sseErr: any = new Error(parsed.error);
+              if (parsed.status) sseErr.status = parsed.status;
+              throw sseErr;
             }
           } catch (e: any) {
             if (e.message && e.message !== 'Unexpected end of JSON input') {
@@ -2201,7 +2383,12 @@ POWER MILESTONES & SPIKES:
         throw streamErr;
       }
       const streamErrMsg = streamErr?.message || '';
+      const streamStatus = streamErr?.status;
       if (
+        streamStatus === 429 ||
+        streamStatus === 403 ||
+        streamStatus === 413 ||
+        /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(streamErrMsg) ||
         streamErrMsg.includes('Settings > Secrets') ||
         streamErrMsg.includes('API key') ||
         streamErrMsg.includes('API_KEY_INVALID') ||
@@ -2215,7 +2402,9 @@ POWER MILESTONES & SPIKES:
 
   // Standard non-streaming generation (or fallback if stream failed)
   const response = await callGemini(geminiPayload);
-  const resultText = response.text || "I'm sorry, I encountered an issue generating that response. Could you please clarify what you mean?";
+  const resultText = (response.text && response.text.trim().length > 0)
+    ? response.text
+    : "I'm sorry, I encountered an issue generating that response. Could you please clarify what you mean?";
   if (onChunk) {
     onChunk(resultText);
   }
@@ -2238,6 +2427,8 @@ export const analyzeUserProfile = async (
   const cacheKey = `wattson_user_profile_v2_${userGoal}`;
   const cached = getCache(cacheKey);
   if (cached) return cached;
+
+  return withInFlightDedup(cacheKey, async () => {
 
   const sortedActivities = [...activities].sort((a,b) => b.start_date_local.localeCompare(a.start_date_local));
   const recentActivities = sortedActivities.slice(0, 30);
@@ -2288,6 +2479,7 @@ export const analyzeUserProfile = async (
   const result = safeParseJSON(response.text);
   setCache(cacheKey, result);
   return result;
+  });
 };
 
 /**
@@ -2305,6 +2497,8 @@ export const analyzeThreeMonthReview = async (
     const cached = getCache(cacheKey);
     if (cached) return cached;
   }
+
+  return withInFlightDedup(`${force ? 'force:' : ''}${cacheKey}`, async () => {
 
   const ninetyDaysAgo = new Date();
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
@@ -2368,4 +2562,5 @@ export const analyzeThreeMonthReview = async (
 
   setCache(cacheKey, parsed);
   return parsed;
+  });
 };
