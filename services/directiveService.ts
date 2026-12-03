@@ -1,4 +1,4 @@
-import { WeeklyBriefing, formatDuration } from '../types';
+import { WeeklyBriefing, TrainingMode, SupplementaryDiscipline, formatDuration } from '../types';
 
 export interface PlanDirective {
   id: string;
@@ -206,6 +206,51 @@ export function detectWorkoutFocusType(text?: string | null): WorkoutFocusType |
   if (/(?:endurance|zone\s*2|\bz2\b|aerobic\s*base|\bbase\b)/.test(lower)) return 'endurance';
   if (/\bintervals?\b/.test(lower)) return 'vo2';
   return undefined;
+}
+
+export function isFocusTypeAllowedBySettings(
+  workoutType: WorkoutFocusType | undefined,
+  trainingMode: TrainingMode = 'cycling',
+  supplementaryDisciplines: SupplementaryDiscipline[] = []
+): boolean {
+  if (!workoutType) return true;
+  if (workoutType === 'strength') return supplementaryDisciplines.includes('strength');
+  if (workoutType === 'mobility') return supplementaryDisciplines.includes('mobility');
+  if (workoutType === 'run') return trainingMode === 'running' || trainingMode === 'triathlon' || supplementaryDisciplines.includes('running');
+  if (workoutType === 'swim') return trainingMode === 'triathlon' || supplementaryDisciplines.includes('swimming');
+  // Cycling focus types
+  return trainingMode === 'cycling' || trainingMode === 'triathlon' || supplementaryDisciplines.includes('cycling');
+}
+
+export function stripDirectivesForDisabledDiscipline(
+  planContext: string | null | undefined,
+  disabledDisc: SupplementaryDiscipline
+): string | null {
+  if (!planContext) return null;
+  const parsed = parsePlanDirectives(planContext);
+  if (parsed.length === 0) return planContext;
+
+  const targetFocus: WorkoutFocusType =
+    disabledDisc === 'strength'
+      ? 'strength'
+      : disabledDisc === 'mobility'
+        ? 'mobility'
+        : disabledDisc === 'running'
+          ? 'run'
+          : disabledDisc === 'swimming'
+            ? 'swim'
+            : 'endurance';
+
+  const filtered = parsed.filter(d => {
+    const t = d.text.toLowerCase();
+    // Don't drop full weekly availability matrix directives
+    if (t.includes('weekly schedule')) return true;
+    const detected = detectWorkoutFocusType(d.text);
+    return detected !== targetFocus;
+  });
+
+  if (filtered.length === parsed.length) return planContext;
+  return filtered.length > 0 ? serializePlanDirectives(filtered) : null;
 }
 
 export function buildStructuredWorkoutForType(
@@ -788,6 +833,7 @@ function parseSingleTextIntoScheduleMap(
       trimmed.match(verbRegex) ||
       (reverseRegex ? trimmed.match(reverseRegex) : null);
 
+    const explicitIsoForMatch = extractExplicitDate(trimmed.toLowerCase(), refDateStr);
     if (match) {
       // Avoid matching a parenthetical weekday that follows "today/tomorrow" e.g. "for Today (Saturday, 2026-11-28)"
       const matchedStr = match[0] || '';
@@ -800,10 +846,16 @@ function parseSingleTextIntoScheduleMap(
       const parsed = parseDurationValueToMins(durStr);
       if (parsed) {
         const workoutType = !isMultiDaySchedule ? detectWorkoutFocusType(trimmed) : undefined;
-        target.byWeekday[day] = {
+        const rule: ScheduleRule = {
           ...parsed,
+          ...(explicitIsoForMatch ? { targetDateStr: explicitIsoForMatch } : {}),
           ...(workoutType && !parsed.isRest ? { workoutType } : {})
         };
+        if (explicitIsoForMatch) {
+          target.byDate[explicitIsoForMatch] = rule;
+        } else {
+          target.byWeekday[day] = rule;
+        }
         matchedAny = true;
       }
     } else if (!isMultiDaySchedule && !matchedAny) {
@@ -811,37 +863,68 @@ function parseSingleTextIntoScheduleMap(
       const standaloneDayRegex = new RegExp(`\\b(${aliasPattern})\\b`, 'i');
       const workoutType = detectWorkoutFocusType(trimmed);
       if (standaloneDayRegex.test(strippedParens) && workoutType) {
-        const existingRule = target.byWeekday[day];
-        target.byWeekday[day] = {
+        const existingRule = (explicitIsoForMatch ? target.byDate[explicitIsoForMatch] : undefined) || target.byWeekday[day];
+        const rule: ScheduleRule = {
           durationMins: existingRule && existingRule.durationMins > 0 ? existingRule.durationMins : (workoutType === 'strength' || workoutType === 'mobility' ? 45 : 60),
           isRest: false,
+          ...(explicitIsoForMatch ? { targetDateStr: explicitIsoForMatch } : {}),
           workoutType,
           preserveDuration: !(existingRule && existingRule.durationMins > 0)
         };
+        if (explicitIsoForMatch) {
+          target.byDate[explicitIsoForMatch] = rule;
+        } else {
+          target.byWeekday[day] = rule;
+        }
         matchedAny = true;
       }
     }
   });
 
-  // 3. Fallback: if no day or relative spec was matched, but a workout type, duration, or replacement is mentioned, default to Today (refDateStr)
+  // 3. Fallback: check for explicit calendar date (e.g. "2026-04-09") or default to Today (refDateStr)
   if (!matchedAny && !isMultiDaySchedule) {
     const workoutType = detectWorkoutFocusType(trimmed);
     const durMatch = trimmed.match(new RegExp(`\\b(${durationAtom})\\b`, 'i'));
     const parsed = durMatch?.[1] ? parseDurationValueToMins(durMatch[1]) : null;
     const isRest = /\b(rest|rust|off|day\s*off)\b/i.test(trimmed);
+    const explicitIso = extractExplicitDate(trimmed.toLowerCase(), refDateStr);
+    const targetIso = explicitIso || refDateStr;
 
     if (workoutType || parsed || isRest || /\b(replace|change|do|swap|make|gym|strength|run|swim|mobility)\b/i.test(trimmed)) {
-      const relToken = weekdayTokenFromIso(refDateStr);
-      const rule: ScheduleRule = {
-        durationMins: isRest ? 0 : (parsed && !parsed.isRest ? parsed.durationMins : (workoutType === 'strength' || workoutType === 'mobility' ? 45 : 60)),
-        isRest,
-        targetDateStr: refDateStr,
-        ...(workoutType && !isRest ? { workoutType } : {}),
-        preserveDuration: !parsed && !isRest
-      };
-      target.byDate[refDateStr] = rule;
-      target.byWeekday[relToken] = rule;
-      matchedAny = true;
+      const targetToken = weekdayTokenFromIso(targetIso);
+      if (isSecondReq) {
+        const snippet = extractSecondSessionSnippet(trimmed);
+        const secDurMatch = snippet.match(new RegExp(`\\b(${durationAtom})\\b`, 'i')) || durMatch;
+        const secParsed = secDurMatch?.[1] ? parseDurationValueToMins(secDurMatch[1]) : parsed;
+        const secType = detectWorkoutFocusType(snippet) || workoutType;
+        const rule: ScheduleRule = {
+          durationMins: secParsed && !secParsed.isRest ? secParsed.durationMins : 45,
+          isRest: false,
+          targetDateStr: targetIso,
+          workoutType: secType || 'recovery',
+          preserveDuration: !secParsed,
+          isSecondSession: true,
+          addedAt: createdAt
+        };
+        target.additionalByDate![targetIso] = [rule];
+        if (!explicitIso) {
+          target.additionalByWeekday![targetToken] = [rule];
+        }
+        matchedAny = true;
+      } else {
+        const rule: ScheduleRule = {
+          durationMins: isRest ? 0 : (parsed && !parsed.isRest ? parsed.durationMins : (workoutType === 'strength' || workoutType === 'mobility' ? 45 : 60)),
+          isRest,
+          targetDateStr: targetIso,
+          ...(workoutType && !isRest ? { workoutType } : {}),
+          preserveDuration: !parsed && !isRest
+        };
+        target.byDate[targetIso] = rule;
+        if (!explicitIso) {
+          target.byWeekday[targetToken] = rule;
+        }
+        matchedAny = true;
+      }
     }
   }
 
@@ -1165,7 +1248,7 @@ export function harmonizeBriefingWithAvailability(
         const impliedExistingType = existingDay ? detectWorkoutFocusType(existingDay.focus) : undefined;
         const requiredType = rule.workoutType || impliedExistingType;
         const existingMatchesRequiredType = rule.workoutType
-          ? (impliedExistingType === rule.workoutType || (rule.workoutType && isNonCyclingFocus(rule.workoutType) && isNonCyclingFocus(existingDay?.focus)))
+          ? impliedExistingType === rule.workoutType
           : (requiredType ? doesDayMatchWorkoutType(existingDay, requiredType, userFtp) : true);
 
         if (hadWorkout && existingDay && existingMatchesRequiredType) {

@@ -5,7 +5,7 @@ import {
   Minus,
   Coffee
 } from 'lucide-react';
-import { Activity, DailySuggestion, WeeklyBriefing } from '../types';
+import { Activity, DailySuggestion, TrainingMode, WeeklyBriefing } from '../types';
 import { parsePlanDirectives } from '../services/directiveService';
 
 export interface DayDurationItem {
@@ -51,6 +51,7 @@ interface PlanAndChangeModalProps {
   onUpdatePlanContext?: (newContext: string) => void;
   userGoal?: string;
   hasRideToday?: boolean;
+  trainingMode?: TrainingMode;
 }
 
 export const formatDurationDisplay = (mins: number): string => {
@@ -167,6 +168,257 @@ export const parseScheduleDirective = (directiveText: string, savedAt?: string):
   };
 };
 
+const WEEKDAY_ORDER = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'] as const;
+type WeekdayCode = (typeof WEEKDAY_ORDER)[number];
+
+const roundTo30Mins = (mins: number): number => Math.round(mins / 30) * 30;
+const clampNum = (val: number, min: number, max: number): number => Math.max(min, Math.min(max, val));
+
+/**
+ * Computes a realistic, physiologically balanced 7-day availability schedule
+ * tailored to support the athlete's goal and recent training baseline,
+ * strictly avoiding unrealistic high-volume weeks (capped well under 20h).
+ */
+export const computeOptimalWeeklySchedule = (params: {
+  days: DayDurationItem[];
+  userGoal?: string;
+  activities?: Activity[] | null;
+  trainingMode?: TrainingMode;
+  hasRideToday?: boolean;
+}): { days: DayDurationItem[]; targetHoursLabel: string; rationale: string } => {
+  const { days, userGoal = '', activities, trainingMode = 'cycling', hasRideToday } = params;
+  const goalLower = userGoal.toLowerCase();
+
+  // 1. Estimate recent weekly training baseline (hours/week) from up to the last 8 weeks
+  let recentWeeklyMins = 0;
+  let activeWeeksCount = 0;
+
+  if (activities && activities.length > 0) {
+    const now = new Date();
+    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+    const weekBuckets = new Array(8).fill(0);
+
+    for (const act of activities) {
+      if (!act.start_date_local || !act.moving_time) continue;
+      const actTime = new Date(act.start_date_local).getTime();
+      if (isNaN(actTime) || actTime > todayEnd) continue;
+      const daysAgo = Math.floor((todayEnd - actTime) / (1000 * 60 * 60 * 24));
+      if (daysAgo >= 0 && daysAgo < 56) {
+        const weekIdx = Math.floor(daysAgo / 7); // 0 = most recent 7 days
+        weekBuckets[weekIdx] += act.moving_time / 60;
+      }
+    }
+
+    const recent4 = weekBuckets.slice(0, 4).filter(m => m > 20);
+    const prior4 = weekBuckets.slice(4, 8).filter(m => m > 20);
+    activeWeeksCount = recent4.length + prior4.length;
+
+    const avgRecent4 = recent4.length > 0 ? recent4.reduce((a, b) => a + b, 0) / Math.max(recent4.length, 2) : 0;
+    const avgPrior4 = prior4.length > 0 ? prior4.reduce((a, b) => a + b, 0) / Math.max(prior4.length, 2) : avgRecent4;
+
+    if (activeWeeksCount > 0) {
+      recentWeeklyMins = avgRecent4 * 0.65 + avgPrior4 * 0.35;
+    }
+  }
+
+  // 2. Classify goal ambition tier with realistic amateur bounds (max <= 13.5h, never 20h)
+  const isEnduranceGoal = /(gran fondo|fondo|schleck|marmotte|etape|sportive|ironman|70\.3|triathlon|marathon|ultra|century|150km|160km|200km|gravel|stage|alpine|endurance|long ride)/i.test(goalLower);
+  const isPerformanceGoal = /(ftp|watt|w\/kg|race|crit|criterium|time trial|\btt\b|vo2|threshold|climb|faster|stronger|performance|podium|sprint|10k|half marathon|5k|peak|power)/i.test(goalLower);
+
+  let minTargetMins = 390; // 6.5h
+  let maxTargetMins = 540; // 9h
+  let baseFloorMins = 420; // 7h
+  let tierLabel = 'consistent fitness';
+
+  if (trainingMode === 'running') {
+    if (isEnduranceGoal) {
+      minTargetMins = 360; // 6h
+      maxTargetMins = 540; // 9h
+      baseFloorMins = 420; // 7h
+      tierLabel = 'endurance goal';
+    } else if (isPerformanceGoal) {
+      minTargetMins = 330; // 5.5h
+      maxTargetMins = 480; // 8h
+      baseFloorMins = 390; // 6.5h
+      tierLabel = 'performance goal';
+    } else {
+      minTargetMins = 270; // 4.5h
+      maxTargetMins = 420; // 7h
+      baseFloorMins = 330; // 5.5h
+      tierLabel = 'sustainable running';
+    }
+  } else if (trainingMode === 'triathlon') {
+    if (isEnduranceGoal) {
+      minTargetMins = 570; // 9.5h
+      maxTargetMins = 810; // 13.5h hard realistic ceiling
+      baseFloorMins = 630; // 10.5h
+      tierLabel = 'long-course triathlon';
+    } else {
+      minTargetMins = 480; // 8h
+      maxTargetMins = 720; // 12h
+      baseFloorMins = 540; // 9h
+      tierLabel = 'triathlon performance';
+    }
+  } else {
+    // Cycling
+    if (isEnduranceGoal) {
+      minTargetMins = 540; // 9h
+      maxTargetMins = 780; // 13h hard realistic ceiling
+      baseFloorMins = 600; // 10h
+      tierLabel = 'endurance event';
+    } else if (isPerformanceGoal) {
+      minTargetMins = 480; // 8h
+      maxTargetMins = 690; // 11.5h
+      baseFloorMins = 540; // 9h
+      tierLabel = 'performance goal';
+    } else {
+      minTargetMins = 390; // 6.5h
+      maxTargetMins = 540; // 9h
+      baseFloorMins = 450; // 7.5h
+      tierLabel = 'consistent fitness';
+    }
+  }
+
+  // Blend athlete's recent baseline with safe progressive overload (+15% to +30% if returning/low volume)
+  let rawTargetMins = baseFloorMins;
+  if (recentWeeklyMins > 60) {
+    const progressiveTarget =
+      recentWeeklyMins < minTargetMins
+        ? Math.max(recentWeeklyMins * 1.35, baseFloorMins)
+        : recentWeeklyMins * 1.12;
+    rawTargetMins = clampNum(progressiveTarget, minTargetMins, maxTargetMins);
+  } else {
+    rawTargetMins = baseFloorMins;
+  }
+
+  const targetTotalMins = roundTo30Mins(clampNum(rawTargetMins, minTargetMins, maxTargetMins));
+
+  // 3. Allocate realistic daily durations by weekday (30-min multiples, weekdays capped realistic, 1-2 rest days)
+  const useSingleRestDay = targetTotalMins >= 660 && trainingMode !== 'running'; // 11h+ uses 6 training days + Mon rest
+  const scheduleByWeekday: Record<WeekdayCode, number> =
+    trainingMode === 'running'
+      ? {
+          MON: 0,   // Post-long-run recovery
+          TUE: 60,  // Quality intervals
+          WED: 60,  // Mid-week aerobic
+          THU: 60,  // Tempo / progression
+          FRI: 0,   // Pre-weekend freshness
+          SAT: 60,  // Easy / shakeout run
+          SUN: 120, // Long run (capped at 2h)
+        }
+      : useSingleRestDay
+        ? {
+            MON: 0,   // Post-weekend recovery
+            TUE: 90,  // Quality intervals
+            WED: 90,  // Mid-week aerobic
+            THU: 90,  // Quality / tempo
+            FRI: 60,  // Easy aerobic / openers
+            SAT: 150, // Medium-long ride
+            SUN: 180, // Primary long ride
+          }
+        : {
+            MON: 0,   // Post-weekend recovery
+            TUE: 60,  // Quality intervals
+            WED: 90,  // Mid-week aerobic
+            THU: 60,  // Quality intervals
+            FRI: 0,   // Pre-weekend freshness
+            SAT: 120, // Weekend endurance
+            SUN: 150, // Primary long ride
+          };
+
+  const weekdayMax: Record<WeekdayCode, number> =
+    trainingMode === 'running'
+      ? { MON: 60, TUE: 60, WED: 90, THU: 60, FRI: 60, SAT: 90, SUN: 120 }
+      : { MON: 60, TUE: 90, WED: 90, THU: 90, FRI: 60, SAT: 180, SUN: 210 };
+
+  const currentTotal = () => WEEKDAY_ORDER.reduce((sum, w) => sum + scheduleByWeekday[w], 0);
+
+  // Adjust up or down in 30-min steps to match targetTotalMins cleanly
+  const growPriority: WeekdayCode[] = trainingMode === 'running'
+    ? ['SUN', 'SAT', 'TUE', 'THU', 'WED']
+    : ['SUN', 'SAT', 'TUE', 'THU', 'WED', 'FRI'];
+  const trimPriority: WeekdayCode[] = ['FRI', 'WED', 'SAT', 'THU', 'TUE', 'SUN'];
+
+  let safety = 0;
+  while (currentTotal() < targetTotalMins && safety < 30) {
+    safety++;
+    let changed = false;
+    for (const dayCode of growPriority) {
+      if (currentTotal() >= targetTotalMins) break;
+      if (scheduleByWeekday[dayCode] === 0 && !useSingleRestDay && (dayCode === 'MON' || dayCode === 'FRI')) {
+        continue; // Keep 2 rest days in 5-day structure
+      }
+      const nextVal = scheduleByWeekday[dayCode] + 30;
+      if (nextVal <= weekdayMax[dayCode]) {
+        scheduleByWeekday[dayCode] = nextVal;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  safety = 0;
+  while (currentTotal() > targetTotalMins && safety < 30) {
+    safety++;
+    let changed = false;
+    for (const dayCode of trimPriority) {
+      if (currentTotal() <= targetTotalMins) break;
+      const minActive = trainingMode === 'running' ? 30 : 60;
+      if (scheduleByWeekday[dayCode] > minActive) {
+        scheduleByWeekday[dayCode] -= 30;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // 4. Honor already-completed ride today if today was scheduled as Rest
+  const todayItem = days.find(d => d.isToday);
+  let todayCompletedMins = 0;
+  if (todayItem && activities && activities.length > 0) {
+    const todayActs = activities.filter(
+      a => (a.start_date_local || '').slice(0, 10) === todayItem.dateStr
+    );
+    const rawTodayMins = todayActs.reduce((sum, a) => sum + (a.moving_time || 0) / 60, 0);
+    if (rawTodayMins >= 15) {
+      todayCompletedMins = clampNum(roundTo30Mins(rawTodayMins) || 30, 30, 240);
+    }
+  } else if (hasRideToday) {
+    todayCompletedMins = 60;
+  }
+
+  const updatedDays = days.map(day => {
+    const code = day.dayShort as WeekdayCode;
+    let mins = scheduleByWeekday[code] ?? 60;
+    if (day.isToday && todayCompletedMins > 0) {
+      mins = Math.max(mins, todayCompletedMins);
+    }
+    return {
+      ...day,
+      durationMins: mins
+    };
+  });
+
+  // Guarantee at least 1 rest day even if today's completed ride overrode a planned rest day
+  if (updatedDays.every(d => d.durationMins > 0)) {
+    const fallbackRestIdx = updatedDays.findIndex(
+      d => !d.isToday && (d.dayShort === 'FRI' || d.dayShort === 'MON' || d.dayShort === 'WED')
+    );
+    if (fallbackRestIdx >= 0) {
+      updatedDays[fallbackRestIdx] = { ...updatedDays[fallbackRestIdx], durationMins: 0 };
+    }
+  }
+
+  const finalTotalMins = updatedDays.reduce((sum, d) => sum + d.durationMins, 0);
+  const targetHoursLabel = (finalTotalMins / 60).toFixed(1).replace('.0', '');
+
+  return {
+    days: updatedDays,
+    targetHoursLabel,
+    rationale: `Optimal ${targetHoursLabel}h/week balanced for your ${tierLabel}`
+  };
+};
+
 export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
   isOpen,
   onClose,
@@ -174,10 +426,14 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
   weeklyBriefing,
   activities,
   suggestion,
-  planContext
+  planContext,
+  userGoal,
+  hasRideToday,
+  trainingMode
 }) => {
   const [days, setDays] = useState<DayDurationItem[]>([]);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [optimalNote, setOptimalNote] = useState<string | null>(null);
 
   const loadSavedAvailability = useCallback((): SavedAvailabilityRecord | null => {
     let record: SavedAvailabilityRecord | null = null;
@@ -288,6 +544,7 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
     }
 
     setValidationError(null);
+    setOptimalNote(null);
     setDays(initialDays);
   }, [isOpen, weeklyBriefing, activities, suggestion, loadSavedAvailability]);
 
@@ -295,6 +552,7 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
 
   const handleStep = (index: number, deltaMinutes: number) => {
     setValidationError(null);
+    setOptimalNote(null);
     setDays(prev => {
       const next = [...prev];
       const current = next[index].durationMins;
@@ -480,6 +738,12 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
           </div>
         )}
 
+        {optimalNote && !validationError && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-medium text-emerald-300">
+            {optimalNote}
+          </div>
+        )}
+
         {validationError && (
           <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-medium text-rose-300">
             {validationError}
@@ -490,41 +754,16 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
         <div className="flex items-center gap-2 pt-1 border-t border-white/5">
           <button
             onClick={() => {
-              // Reset to planned schedule
-              const saved = loadSavedAvailability();
-              const today = new Date();
-              const toLocalDateStr = (d: Date) => {
-                const year = d.getFullYear();
-                const month = String(d.getMonth() + 1).padStart(2, '0');
-                const day = String(d.getDate()).padStart(2, '0');
-                return `${year}-${month}-${day}`;
-              };
-              const getDayShort = (d: Date) => {
-                return ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][d.getDay()];
-              };
-
-              setDays(days.map((day, i) => {
-                const d = new Date();
-                d.setDate(today.getDate() + i);
-                const dayShort = getDayShort(d);
-
-                const plannedDay = weeklyBriefing?.days?.find(dayItem => {
-                  if (dayItem.day && dayShort) {
-                    return dayItem.day.toUpperCase().startsWith(dayShort) || dayShort.startsWith(dayItem.day.toUpperCase());
-                  }
-                  return false;
-                });
-
-                let mins = 60;
-                if (plannedDay) {
-                  const isRest = plannedDay.intensity === 'Rest' || 
-                                 (plannedDay.focus || '').toLowerCase().includes('rest') || 
-                                 (plannedDay.duration_target || 0) <= 0;
-                  mins = isRest ? 0 : (plannedDay.duration_target || 60);
-                }
-                
-                return { ...day, durationMins: mins };
-              }));
+              const result = computeOptimalWeeklySchedule({
+                days,
+                userGoal,
+                activities,
+                trainingMode,
+                hasRideToday
+              });
+              setValidationError(null);
+              setDays(result.days);
+              setOptimalNote(`${result.rationale}. Press Apply to update your plan.`);
             }}
             className="flex-1 py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-xs font-bold text-slate-300 hover:text-white transition-all cursor-pointer text-center"
           >

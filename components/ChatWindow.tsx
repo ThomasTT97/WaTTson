@@ -1,32 +1,29 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { 
-  Activity, 
-  ChatMessage, 
-  Wellness, 
-  AnnualPowerCurve, 
-  WeeklyBriefing, 
+import {
+  Activity,
+  ChatMessage,
+  Wellness,
+  AnnualPowerCurve,
+  WeeklyBriefing,
   DailySuggestion,
   TrainingMode,
   SupplementaryDiscipline
 } from '../types';
 import { streamChatMessage } from '../services/geminiService';
-import { 
-  Bot, 
-  Send, 
-  Square, 
-  Sparkles, 
-  Copy, 
-  Check, 
-  ChevronDown, 
-  Calendar, 
-  Zap, 
-  TrendingUp, 
-  X, 
-  Flame, 
-  Sliders,
+import {
+  Bot,
+  ArrowUp,
+  Square,
+  Sparkles,
+  Copy,
+  Check,
+  ChevronDown,
+  Calendar,
+  Zap,
+  TrendingUp,
+  X,
+  Flame,
   CheckCircle2,
-  Bike,
-  MessageSquare,
   ChevronRight
 } from 'lucide-react';
 import { User as FirebaseUser } from 'firebase/auth';
@@ -64,6 +61,7 @@ interface ChatWindowProps {
   getChatStorageKey: (uid?: string | null) => string;
   getChatClearedKey: (uid?: string | null) => string;
   isActive?: boolean;
+  isKeyboardOpen?: boolean;
   trainingMode?: TrainingMode;
   supplementaryDisciplines?: SupplementaryDiscipline[];
 }
@@ -72,12 +70,33 @@ const getQuickTopics = (trainingMode?: TrainingMode) => [
   {
     label: trainingMode && trainingMode !== 'cycling' ? "Today's Session" : "Today's Ride",
     query: "What should I focus on for today's session based on my readiness?",
-    icon: <Zap size={12} />
+    icon: <Zap size={14} />
   },
-  { label: "Training Load", query: "How is my current training load and fatigue trending?", icon: <TrendingUp size={12} /> },
-  { label: "Review Week", query: "Can you analyze my recent training sessions and key efforts?", icon: <Calendar size={12} /> },
-  { label: "Power Curve", query: "What are my recent power breakthroughs and milestones?", icon: <Flame size={12} /> }
+  {
+    label: 'Training Load',
+    query: 'How is my current training load and fatigue trending?',
+    icon: <TrendingUp size={14} />
+  },
+  {
+    label: 'Review Week',
+    query: 'Can you analyze my recent training sessions and key efforts?',
+    icon: <Calendar size={14} />
+  },
+  {
+    label: 'Power Curve',
+    query: 'What are my recent power breakthroughs and milestones?',
+    icon: <Flame size={14} />
+  }
 ];
+
+const formatMessageTime = (ts?: number): string => {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+};
 
 export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
   const {
@@ -98,21 +117,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     currentUser,
     handleAddTweakFromApp,
     safeSetItem,
-    syncToCloud,
     saveUserCloudProfile,
     getChatStorageKey,
     getChatClearedKey,
     isActive = false,
+    isKeyboardOpen = false,
     trainingMode = 'cycling',
     supplementaryDisciplines = []
   } = props;
+
   const QUICK_TOPICS = useMemo(() => getQuickTopics(trainingMode), [trainingMode]);
 
   const [chatInput, setChatInput] = useState('');
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
-  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [showQuickTopics, setShowQuickTopics] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -127,8 +147,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
   const onTypingCompleteRef = useRef<(() => void) | null>(null);
 
   const scrollToBottom = useCallback((smooth = true) => {
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: smooth ? 'smooth' : 'auto'
+      });
+      return;
+    }
     if (chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
+      chatEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
     }
   }, []);
 
@@ -136,9 +164,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceToBottom < 100;
+    const nearBottom = distanceToBottom < 72;
     setIsNearBottom(nearBottom);
-    setShowScrollBottomBtn(!nearBottom && el.scrollHeight > el.clientHeight + 100);
+    setShowScrollBottomBtn(!nearBottom && el.scrollHeight > el.clientHeight + 80);
   }, []);
 
   const isNearBottomRef = useRef<boolean>(true);
@@ -212,52 +240,30 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     };
   }, []);
 
-  // Automatically scroll down to latest message when switching to the chat tab
+  // Keep latest message pinned directly above composer on tab open, keyboard resize, and message updates
   useEffect(() => {
-    if (isActive) {
-      const scrollDown = (smooth = false) => {
-        if (chatEndRef.current) {
-          chatEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
-        }
-      };
+    if (!isActive) return;
 
-      // Immediate scroll attempt
-      scrollDown(false);
+    scrollToBottom(false);
+    const raf = requestAnimationFrame(() => scrollToBottom(false));
+    const timer1 = setTimeout(() => scrollToBottom(false), 60);
 
-      // Next paint frame when tab visibility applies
-      const raf = requestAnimationFrame(() => {
-        scrollDown(false);
-      });
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer1);
+    };
+  }, [isActive, scrollToBottom]);
 
-      // Quick timeout after layout calculation
-      const timer1 = setTimeout(() => {
-        scrollDown(false);
-      }, 50);
-
-      // Smooth settling timeout
-      const timer2 = setTimeout(() => {
-        scrollDown(true);
-      }, 150);
-
-      return () => {
-        cancelAnimationFrame(raf);
-        clearTimeout(timer1);
-        clearTimeout(timer2);
-      };
+  useEffect(() => {
+    if (!isActive) return;
+    if (isNearBottomRef.current || isKeyboardOpen) {
+      const timer = setTimeout(() => scrollToBottom(false), 60);
+      return () => clearTimeout(timer);
     }
-  }, [isActive]);
+  }, [isKeyboardOpen, isActive, scrollToBottom]);
 
-  // Ensure scroll to bottom on mount
   useEffect(() => {
-    const timer = setTimeout(() => {
-      scrollToBottom(false);
-    }, 100);
-    return () => clearTimeout(timer);
-  }, [scrollToBottom]);
-
-  // Also scroll when messages change length (new message added)
-  useEffect(() => {
-    if (isActive) {
+    if (isActive && isNearBottomRef.current) {
       scrollToBottom(true);
     }
   }, [messages.length, scrollToBottom, isActive]);
@@ -285,18 +291,18 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
             text: targetTextRef.current
           };
         } else {
-          // Avoid leaving an empty ghost bubble if user stopped before first token
           copy.pop();
         }
       }
       return copy;
     });
     setIsChatLoading(false);
-    setStreamingMessageId(null);
   };
 
   const handleSendMessage = async (text: string) => {
     if (!text.trim() || isChatLoading) return;
+
+    setShowQuickTopics(false);
 
     const activeUid = currentUser?.uid;
     if (typeof window !== 'undefined') {
@@ -304,35 +310,36 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     }
 
     const userMsg: ChatMessage = { role: 'user', text: text.trim(), timestamp: Date.now() };
-    const emptyModelMsg: ChatMessage = { 
-      role: 'model', 
-      text: '', 
+    const emptyModelMsg: ChatMessage = {
+      role: 'model',
+      text: '',
       timestamp: Date.now(),
-      id: `msg_${Date.now()}` 
+      id: `msg_${Date.now()}`
     };
 
     const baseMessages = messages.filter(m => m.text && m.text.trim().length > 0);
     setMessages([...baseMessages, userMsg, emptyModelMsg]);
     setChatInput('');
+    setIsNearBottom(true);
+    isNearBottomRef.current = true;
     if (chatInputRef.current) {
       chatInputRef.current.style.height = 'auto';
     }
 
     setIsChatLoading(true);
-    setStreamingMessageId(emptyModelMsg.id || 'current');
 
     targetTextRef.current = '';
     currentRenderedTextRef.current = '';
     isStreamCompleteRef.current = false;
 
-    setTimeout(() => scrollToBottom(true), 60);
+    setTimeout(() => scrollToBottom(true), 40);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     const safetyTimeout = setTimeout(() => {
       if (!targetTextRef.current.trim()) {
-        targetTextRef.current = "I apologize, but the request timed out. Please try asking again.";
+        targetTextRef.current = 'I apologize, but the request timed out. Please try asking again.';
       }
       isStreamCompleteRef.current = true;
       if (!animationFrameRef.current) {
@@ -347,7 +354,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           return copy;
         });
         setIsChatLoading(false);
-        setStreamingMessageId(null);
       }
     }, 50000);
 
@@ -360,7 +366,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       const lowerText = fullText.toLowerCase();
       const tagMarker = '[update_plan:';
       const planUpdateIdx = lowerText.indexOf(tagMarker);
-      
+
       if (planUpdateIdx !== -1) {
         const closingIdx = fullText.indexOf(']', planUpdateIdx);
         if (closingIdx !== -1) {
@@ -386,7 +392,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       });
 
       setIsChatLoading(false);
-      setStreamingMessageId(null);
 
       setTimeout(() => {
         if (!syncedMessages) return;
@@ -437,17 +442,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       if (controller.signal.aborted) {
         clearTimeout(safetyTimeout);
         setIsChatLoading(false);
-        setStreamingMessageId(null);
         return;
       }
-      console.error("Coaching stream error:", err);
-      const msg = err?.message || "";
+      console.error('Coaching stream error:', err);
+      const msg = err?.message || '';
       const errStatus = err?.status;
-      if (msg.includes("Settings > Secrets") || msg.includes("API key") || msg.includes("API_KEY_INVALID")) {
+      if (msg.includes('Settings > Secrets') || msg.includes('API key') || msg.includes('API_KEY_INVALID')) {
         const queryLower = text.trim().toLowerCase();
         const isTodayQuery = queryLower.includes('today') || queryLower.includes('do now') || queryLower.includes('workout') || queryLower.includes('ride') || queryLower.includes('training') || queryLower.includes('plan');
 
-        let planSnippet = "";
+        let planSnippet = '';
         const now = new Date();
         const todayLocalStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
         const todaySuggestionPrimary = suggestion?.date === todayLocalStr ? suggestion.primary : null;
@@ -460,7 +464,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           const desc = (todayWorkout as any).description || (todayWorkout as any).why || 'Steady endurance riding.';
 
           planSnippet = `### Today's Scheduled Session\n` +
-            `🚴 **${title}** (${dur} min • ${intensity} Intensity • ~${tss} TSS)\n` +
+            `**${title}** (${dur} min · ${intensity} Intensity · ~${tss} TSS)\n` +
             `${desc}\n\n` +
             `*(Tip: You can also tap the workout card on your Dashboard or calendar to view step-by-step interval targets and push them to Intervals.icu.)*\n\n`;
         }
@@ -468,14 +472,14 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
         targetTextRef.current = `${planSnippet}### Gemini API Key Setup Required\n` +
           `The Gemini API key currently configured for this project in AI Studio is invalid or expired.\n\n` +
           `**How to fix this in Google AI Studio:**\n` +
-          `1. In the AI Studio navigation bar (outside the preview frame), click **Settings** (⚙️).\n` +
+          `1. In the AI Studio navigation bar (outside the preview frame), click **Settings**.\n` +
           `2. Go to **Secrets**.\n` +
           `3. Under **GEMINI_API_KEY**, select or enter a valid Gemini API key from your Google account.\n` +
           `4. Once saved, waTTson will immediately reconnect for dynamic coaching adjustments!`;
       } else if (errStatus === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(msg)) {
-        targetTextRef.current = "waTTson is handling a lot of coaching requests right now—please wait a few seconds and ask again.";
+        targetTextRef.current = 'waTTson is handling a lot of coaching requests right now—please wait a few seconds and ask again.';
       } else {
-        targetTextRef.current = "I apologize, but I encountered a momentary connection interruption. Please ask your question again or clarify.";
+        targetTextRef.current = 'I apologize, but I encountered a momentary connection interruption. Please ask your question again or clarify.';
       }
       isStreamCompleteRef.current = true;
     } finally {
@@ -483,11 +487,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       abortControllerRef.current = null;
     }
   };
-
-  // Automatic scroll to bottom on mount and message change
-  useEffect(() => {
-    scrollToBottom(false);
-  }, [messages.length]);
 
   const handleCopyMessage = (text: string, idx: number) => {
     const clean = text.replace(/\[UPDATE_PLAN:[^\]]*\]/g, '').trim();
@@ -500,116 +499,181 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setChatInput(e.target.value);
     e.target.style.height = 'auto';
-    e.target.style.height = `${Math.min(120, Math.max(38, e.target.scrollHeight))}px`;
+    e.target.style.height = `${Math.min(120, Math.max(40, e.target.scrollHeight))}px`;
   };
 
   return (
-    <div className="h-full bg-transparent overflow-x-hidden flex flex-col relative font-sans max-w-full">
-      {/* Refined Header Strip */}
-      <div className="shrink-0 px-4 py-2.5 border-b border-white/[0.04] bg-[#07090e]/95 backdrop-blur-xl flex items-center justify-between gap-3 z-10">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/15 text-emerald-400 font-medium tracking-tight shrink-0 text-[10px]">
-            <Calendar size={12} className="opacity-80" />
-            <span>{chatContextSummary.dayLabel}</span>
-          </div>
-          <span className="text-slate-400 font-medium truncate text-[11px] leading-none">
+    <div className="h-full bg-transparent overflow-hidden flex flex-col relative font-sans max-w-full">
+      {/* Compact Schedule Context Bar (unboxed metadata) */}
+      <div className="shrink-0 px-4 py-2 border-b border-white/[0.06] bg-[#07090e]/90 backdrop-blur-md flex items-center justify-between gap-3 z-10">
+        <div className="flex items-center gap-2 min-w-0 text-[11px] leading-snug">
+          <span className="font-semibold text-emerald-400 shrink-0 tabular-nums">
+            {chatContextSummary.dayLabel}
+          </span>
+          <span className="text-slate-600 shrink-0" aria-hidden="true">·</span>
+          <span className="text-slate-300 font-medium truncate">
             {chatContextSummary.todayText}
           </span>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="text-slate-500 truncate max-w-[120px] hidden sm:inline font-mono text-[9px] uppercase tracking-wider">
-            {chatContextSummary.tomorrowText}
-          </span>
-        </div>
+        {chatContextSummary.tomorrowText && (
+          <div className="hidden sm:flex items-center gap-1.5 shrink-0 text-[11px] text-slate-500 max-w-[170px]">
+            <span className="shrink-0">Next:</span>
+            <span className="truncate font-medium text-slate-400">{chatContextSummary.tomorrowText}</span>
+          </div>
+        )}
       </div>
 
-      {/* Messages Scroll Container */}
-      <div 
-        ref={scrollContainerRef}
-        onScroll={handleScroll}
-        className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-6 custom-scrollbar space-y-6 relative selection:bg-slate-500/30"
-      >
-        <AnimatePresence mode="popLayout" initial={false}>
+      {/* Scrollable Messages Viewport */}
+      <div className="flex-1 min-h-0 relative flex flex-col">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 pt-3 pb-2 custom-scrollbar selection:bg-emerald-500/25"
+        >
           {messages.length === 0 ? (
-            <EmptyState 
-              key="empty-state"
+            <EmptyState
               onTopicClick={handleSendMessage}
               topics={QUICK_TOPICS}
               trainingMode={trainingMode}
             />
           ) : (
-            <div key="message-list" className="space-y-6 max-w-2xl mx-auto w-full">
-              {messages.map((msg, idx) => (
-                <ChatMessageItem 
-                  key={`${idx}-${msg.timestamp}`}
-                  msg={msg}
-                  idx={idx}
-                  isLatest={idx === messages.length - 1}
-                  isChatLoading={isChatLoading}
-                  onCopy={handleCopyMessage}
-                  copiedIdx={copiedIdx}
-                />
-              ))}
-              <div ref={chatEndRef} className="h-4" />
+            <div className="min-h-full flex flex-col justify-end max-w-2xl mx-auto w-full">
+              <div className="flex flex-col gap-3">
+                {messages.map((msg, idx) => (
+                  <ChatMessageItem
+                    key={`${idx}-${msg.timestamp}`}
+                    msg={msg}
+                    idx={idx}
+                    isLatest={idx === messages.length - 1}
+                    isChatLoading={isChatLoading}
+                    onCopy={handleCopyMessage}
+                    copiedIdx={copiedIdx}
+                  />
+                ))}
+              </div>
+              <div ref={chatEndRef} className="h-1 shrink-0" />
             </div>
+          )}
+        </div>
+
+        {/* Floating Scroll-to-Latest Button */}
+        <AnimatePresence>
+          {showScrollBottomBtn && messages.length > 0 && (
+            <motion.button
+              type="button"
+              initial={{ opacity: 0, y: 8, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.92 }}
+              transition={{ duration: 0.15 }}
+              onClick={() => {
+                setIsNearBottom(true);
+                isNearBottomRef.current = true;
+                scrollToBottom(true);
+              }}
+              aria-label="Scroll to latest message"
+              className="absolute bottom-3 right-4 z-20 w-11 h-11 rounded-full bg-[#0f141e]/95 hover:bg-[#161c29] border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.5)] text-slate-200 hover:text-white flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+            >
+              <ChevronDown size={18} />
+            </motion.button>
           )}
         </AnimatePresence>
       </div>
 
-      {/* Input & Action Area */}
-      <div className="flex-none px-4 pt-3 pb-24 bg-[#05070a]/95 backdrop-blur-2xl border-t border-white/[0.04] z-20 flex flex-col gap-3">
-        
-        {/* Suggestion & Plan Chips */}
-        <div className="flex flex-col gap-2.5">
-          <PlanConfirmationChips 
-            messages={messages}
-            isChatLoading={isChatLoading}
-            onSendMessage={handleSendMessage}
+      {/* Docked Input & Quick Actions Bar */}
+      <div
+        className={`flex-none px-3.5 pt-2 bg-[#06090f]/95 backdrop-blur-xl border-t border-white/[0.06] z-20 flex flex-col gap-2 transition-[padding] duration-150 ${
+          isKeyboardOpen ? 'pb-2.5' : 'pb-[76px]'
+        }`}
+      >
+        <PlanConfirmationChips
+          messages={messages}
+          isChatLoading={isChatLoading}
+          onSendMessage={handleSendMessage}
+        />
+
+        {/* Optional Quick Topics Strip */}
+        <AnimatePresence>
+          {showQuickTopics && (
+            <motion.div
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+              transition={{ duration: 0.15 }}
+              className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar max-w-3xl mx-auto w-full pb-0.5"
+            >
+              {QUICK_TOPICS.map((topic) => (
+                <button
+                  key={topic.label}
+                  type="button"
+                  onClick={() => handleSendMessage(topic.query)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] hover:border-emerald-500/30 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer"
+                >
+                  <span className="text-emerald-400">{topic.icon}</span>
+                  <span>{topic.label}</span>
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Unified Composer Shell */}
+        <div className="max-w-3xl mx-auto w-full flex items-end gap-1.5 bg-white/[0.04] border border-white/[0.09] focus-within:border-emerald-500/40 focus-within:bg-white/[0.055] rounded-2xl p-1.5 transition-colors">
+          <button
+            type="button"
+            onClick={() => setShowQuickTopics(prev => !prev)}
+            disabled={isChatLoading}
+            aria-label={showQuickTopics ? 'Hide quick prompts' : 'Show quick prompts'}
+            aria-expanded={showQuickTopics}
+            className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-40 ${
+              showQuickTopics
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.05]'
+            }`}
+            title="Quick prompts"
+          >
+            <Sparkles size={16} />
+          </button>
+
+          <textarea
+            ref={chatInputRef}
+            value={chatInput}
+            onChange={handleInputChange}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
+              }
+            }}
+            placeholder="Message waTTson..."
+            rows={1}
+            disabled={isChatLoading}
+            className="flex-1 bg-transparent border-0 px-1.5 py-2 text-[15px] leading-snug text-white placeholder-slate-500 focus:outline-none font-normal resize-none min-h-[40px] max-h-[120px] disabled:opacity-50"
           />
-        </div>
 
-        {/* Input Bar */}
-        <div className="flex gap-2.5 items-end max-w-3xl mx-auto w-full pb-1">
-          <div className="relative flex-1 group">
-            <textarea
-              ref={chatInputRef}
-              value={chatInput}
-              onChange={handleInputChange}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
-                }
+          {isChatLoading ? (
+            <button
+              type="button"
+              onClick={handleStopGenerating}
+              aria-label="Stop generating"
+              className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/25 text-rose-400 transition-all active:scale-95 shrink-0 cursor-pointer"
+              title="Stop"
+            >
+              <Square size={15} className="fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
               }}
-              placeholder="Message waTTson..."
-              rows={1}
-              disabled={isChatLoading}
-              className="w-full bg-white/[0.03] border border-white/[0.08] focus:border-slate-500/40 focus:bg-white/[0.05] rounded-2xl px-4 py-3 text-[12px] text-white placeholder-slate-500 focus:outline-none font-normal resize-none min-h-[44px] max-h-[160px] transition-all disabled:opacity-50"
-            />
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 h-[44px]">
-            {isChatLoading ? (
-              <button
-                onClick={handleStopGenerating}
-                className="h-full aspect-square flex items-center justify-center rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-400 transition-all active:scale-90"
-                title="Stop"
-              >
-                <Square size={16} className="fill-current" />
-              </button>
-            ) : (
-              <button
-                onClick={() => {
-                  if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
-                }}
-                disabled={!chatInput.trim() || isChatLoading}
-                className="h-full px-5 rounded-2xl bg-slate-200 hover:bg-white disabled:bg-white/[0.05] disabled:text-slate-600 text-slate-950 font-bold text-[10px] uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-2 shadow-[0_4px_12px_rgba(0,0,0,0.2)] disabled:shadow-none"
-              >
-                <span>Send</span>
-                <Send size={14} className="stroke-[2.5]" />
-              </button>
-            )}
-          </div>
+              disabled={!chatInput.trim() || isChatLoading}
+              aria-label="Send message"
+              className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-white/[0.05] disabled:text-slate-600 text-slate-950 transition-all active:scale-95 shrink-0 cursor-pointer disabled:cursor-default"
+              title="Send"
+            >
+              <ArrowUp size={18} className="stroke-[2.5]" />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -617,58 +681,56 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
 };
 
 /**
- * Empty State - Intro with Topics
+ * Empty State - Intro with Quick Topics
  */
 const EmptyState: React.FC<{
   onTopicClick: (q: string) => void;
   topics: ReturnType<typeof getQuickTopics>;
   trainingMode?: TrainingMode;
 }> = ({ onTopicClick, topics, trainingMode = 'cycling' }) => (
-  <motion.div 
-    initial={{ opacity: 0, y: 20 }}
+  <motion.div
+    initial={{ opacity: 0, y: 12 }}
     animate={{ opacity: 1, y: 0 }}
     exit={{ opacity: 0, scale: 0.98 }}
-    className="min-h-full flex flex-col items-center justify-center text-center px-6 max-w-lg mx-auto py-12"
+    transition={{ duration: 0.18 }}
+    className="min-h-full flex flex-col items-center justify-center text-center px-3 max-w-lg mx-auto py-6"
   >
-    <div className="relative mb-6">
-      <div className="absolute inset-0 bg-emerald-500/20 blur-3xl rounded-full" />
-      <div className="relative w-16 h-16 rounded-3xl bg-gradient-to-b from-emerald-500 to-emerald-600 flex items-center justify-center shadow-2xl">
-        <Bot size={32} className="text-slate-950" />
-      </div>
-      <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[#05070a] border border-emerald-500/30 flex items-center justify-center">
-        <Sparkles size={12} className="text-emerald-400" />
-      </div>
+    <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400 mb-3.5">
+      <Bot size={24} />
     </div>
 
-    <h3 className="text-xl font-bold text-white tracking-tight mb-2">
-      I'm waTTson
+    <h3 className="text-lg font-bold text-white tracking-tight mb-1.5">
+      Ask waTTson
     </h3>
-    <p className="text-sm text-slate-400 leading-relaxed mb-10 max-w-sm">
+    <p className="text-[13px] text-slate-400 leading-relaxed mb-6 max-w-sm">
       {trainingMode === 'cycling'
-        ? 'Your cycling performance coach. I analyze your power data, fatigue, and schedule to keep you on track.'
-        : 'Your endurance performance coach. I analyze your training load, fatigue, and schedule to keep you on track.'}
+        ? 'Your cycling coach. Ask about today’s workout, readiness, power trends, or plan adjustments.'
+        : 'Your endurance coach. Ask about today’s session, load trends, readiness, or plan adjustments.'}
     </p>
 
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-left">
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-left">
       {topics.map((topic, i) => (
         <motion.button
           key={topic.label}
-          initial={{ opacity: 0, y: 10 }}
+          type="button"
+          initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 + i * 0.05 }}
+          transition={{ delay: 0.05 + i * 0.04 }}
           onClick={() => onTopicClick(topic.query)}
-          className="p-4 rounded-3xl bg-white/[0.02] hover:bg-white/[0.05] border border-white/[0.06] hover:border-emerald-500/30 text-left transition-all group relative overflow-hidden"
+          className="min-h-[60px] p-3.5 rounded-2xl bg-white/[0.025] hover:bg-white/[0.05] border border-white/[0.07] hover:border-emerald-500/30 text-left transition-all group flex items-center justify-between gap-3 active:scale-[0.98] cursor-pointer"
         >
-          <div className="flex items-center justify-between mb-2">
-            <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/10 flex items-center justify-center text-emerald-400">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/15 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
               {topic.icon}
             </div>
-            <ChevronRight size={14} className="text-slate-600 group-hover:text-emerald-500 transition-colors" />
+            <div className="min-w-0">
+              <p className="text-[13px] font-semibold text-white leading-tight">{topic.label}</p>
+              <p className="text-[11px] text-slate-400 leading-snug line-clamp-2 mt-0.5">
+                {topic.query}
+              </p>
+            </div>
           </div>
-          <p className="text-[12px] font-bold text-white mb-1">{topic.label}</p>
-          <p className="text-[11px] text-slate-500 group-hover:text-slate-400 leading-snug line-clamp-2">
-            {topic.query}
-          </p>
+          <ChevronRight size={15} className="text-slate-600 group-hover:text-emerald-400 transition-colors shrink-0" />
         </motion.button>
       ))}
     </div>
@@ -701,84 +763,114 @@ const ChatMessageItem: React.FC<{
   const parts = cleanText.split('*System:');
   const mainBody = parts[0].trim();
   const systemNote = parts[1] ? parts[1].replace(/\*/g, '').trim() : null;
+  const timeLabel = formatMessageTime(msg.timestamp);
+
+  if (isUser) {
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.16 }}
+        className="flex justify-end w-full"
+      >
+        <div className="flex flex-col items-end max-w-[84%] sm:max-w-[75%]">
+          <div className="px-3.5 py-2.5 rounded-2xl rounded-br-sm bg-emerald-500/12 border border-emerald-500/20 text-slate-50 text-[13px] leading-relaxed break-words">
+            {mainBody}
+          </div>
+          {timeLabel && (
+            <span className="text-[10px] text-slate-500 mt-1 px-1 tabular-nums">
+              {timeLabel}
+            </span>
+          )}
+        </div>
+      </motion.div>
+    );
+  }
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 10, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      className={`flex ${isUser ? 'justify-end' : 'justify-start'} group w-full`}
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.16 }}
+      className="flex justify-start w-full"
     >
-      <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} max-w-[85%] sm:max-w-[75%]`}>
-        
-        {/* Author Label */}
-        {!isUser && (
-          <div className="flex items-center gap-2 mb-2 px-1 text-[9px] font-bold tracking-widest text-slate-500 uppercase">
-            <div className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-            <span>waTTson</span>
-          </div>
-        )}
+      <div className="flex flex-col items-start max-w-[94%] sm:max-w-[85%] w-full">
+        <div className="w-full rounded-2xl rounded-tl-sm bg-white/[0.03] border border-white/[0.07] px-4 py-3 text-slate-200">
+          {/* Card Header: Unboxed author + timestamp + touch-accessible Copy action */}
+          <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/[0.05]">
+            <div className="flex items-center gap-1.5 text-[11px] min-w-0">
+              <Bot size={13} className="text-emerald-400 shrink-0" />
+              <span className="font-semibold text-white tracking-tight">waTTson</span>
+              {timeLabel && (
+                <>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-slate-500 tabular-nums">{timeLabel}</span>
+                </>
+              )}
+            </div>
 
-        <div className="relative group/bubble">
-          {/* Message Bubble */}
-          <div
-            className={`px-4.5 py-3.5 rounded-[24px] shadow-sm transition-all ${
-              isUser
-                ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-50 shadow-sm rounded-tr-none'
-                : 'bg-white/[0.03] border border-white/[0.06] text-slate-300 rounded-tl-none'
-            }`}
-          >
-            {/* Thinking state */}
-            {!mainBody && isCurrentlyStreaming ? (
-              <div className="flex items-center gap-3 py-1">
-                <div className="flex gap-1">
-                  <div className="w-1.5 h-1.5 bg-slate-500 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <div className="w-1.5 h-1.5 bg-slate-500 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <div className="w-1.5 h-1.5 bg-slate-500 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                </div>
-                <span className="text-[10px] text-slate-500 font-medium">Analyzing power files...</span>
-              </div>
-            ) : mainBody ? (
-              <div className="text-[12px] leading-[1.6] break-words overflow-hidden">
-                <FormattedCoachText text={mainBody} isStreaming={isCurrentlyStreaming} />
-              </div>
-            ) : !directiveFound && !systemNote ? (
-              <p className="text-[12px] text-slate-400 italic leading-relaxed">
-                Response could not be displayed. Please try asking again.
-              </p>
-            ) : null}
-
-            {/* Directive Card */}
-            {directiveFound && (
-              <div className="mt-4 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-start gap-3">
-                <div className="w-8 h-8 rounded-xl bg-emerald-500/20 flex items-center justify-center shrink-0">
-                  <CheckCircle2 size={14} className="text-emerald-400" />
-                </div>
-                <div className="flex-1">
-                  <p className="text-[8.5px] font-bold text-emerald-400 uppercase tracking-widest mb-0.5 opacity-80">Plan Engine Update</p>
-                  <p className="text-[11px] text-slate-200 font-semibold leading-tight">{directiveFound}</p>
-                </div>
-              </div>
-            )}
-
-            {/* System Note */}
-            {systemNote && (
-              <div className="mt-3 pt-3 border-t border-white/[0.05] flex items-center gap-2 text-[10px] text-slate-500 font-mono">
-                <Check size={11} className="text-emerald-500" />
-                <span>{systemNote}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Inline Action Buttons */}
-          {!isUser && mainBody && !isCurrentlyStreaming && (
-            <div className="absolute -right-10 top-2 opacity-0 group-hover/bubble:opacity-100 transition-opacity flex flex-col gap-1">
+            {mainBody && !isCurrentlyStreaming && (
               <button
+                type="button"
                 onClick={() => onCopy(mainBody, idx)}
-                className="p-1.5 rounded-lg bg-white/[0.03] border border-white/[0.05] text-slate-500 hover:text-white hover:bg-white/[0.08] transition-all"
-                title="Copy"
+                aria-label="Copy response"
+                className="min-h-[32px] px-2 -mr-1.5 -my-1 rounded-lg text-[11px] font-medium text-slate-400 hover:text-white hover:bg-white/[0.06] flex items-center gap-1 transition-colors active:scale-95 cursor-pointer shrink-0"
               >
-                {copiedIdx === idx ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                {copiedIdx === idx ? (
+                  <>
+                    <Check size={12} className="text-emerald-400" />
+                    <span className="text-emerald-400">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={12} />
+                    <span>Copy</span>
+                  </>
+                )}
               </button>
+            )}
+          </div>
+
+          {/* Thinking state */}
+          {!mainBody && isCurrentlyStreaming ? (
+            <div className="flex items-center gap-2.5 py-1">
+              <div className="flex gap-1">
+                <div className="w-1.5 h-1.5 bg-emerald-400/70 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                <div className="w-1.5 h-1.5 bg-emerald-400/70 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                <div className="w-1.5 h-1.5 bg-emerald-400/70 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+              </div>
+              <span className="text-xs text-slate-400 font-medium">Analyzing training data...</span>
+            </div>
+          ) : mainBody ? (
+            <div className="text-[13px] leading-[1.6] break-words overflow-hidden">
+              <FormattedCoachText text={mainBody} isStreaming={isCurrentlyStreaming} />
+            </div>
+          ) : !directiveFound && !systemNote ? (
+            <p className="text-[13px] text-slate-400 italic leading-relaxed">
+              Response could not be displayed. Please try asking again.
+            </p>
+          ) : null}
+
+          {/* Directive Confirmation */}
+          {directiveFound && (
+            <div className="mt-3 pt-3 border-t border-white/[0.06] flex items-start gap-2.5">
+              <CheckCircle2 size={15} className="text-emerald-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
+                  Plan Engine Update
+                </p>
+                <p className="text-xs text-slate-200 font-medium leading-snug mt-0.5">
+                  {directiveFound}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* System Note */}
+          {systemNote && (
+            <div className="mt-2.5 pt-2.5 border-t border-white/[0.05] flex items-center gap-1.5 text-[11px] text-slate-400">
+              <Check size={12} className="text-emerald-400 shrink-0" />
+              <span>{systemNote}</span>
             </div>
           )}
         </div>
@@ -799,35 +891,37 @@ const PlanConfirmationChips: React.FC<{
   const lastMsg = messages[messages.length - 1];
   if (lastMsg.role !== 'model' || !lastMsg.text) return null;
   const t = lastMsg.text.toLowerCase();
-  
+
   const isAsking = (
-    t.includes('update your training plan') || 
-    t.includes('update the training plan') || 
-    t.includes('update your plan') || 
-    t.includes('like me to update') || 
-    t.includes('confirm this change') || 
-    t.includes('apply this change') || 
+    t.includes('update your training plan') ||
+    t.includes('update the training plan') ||
+    t.includes('update your plan') ||
+    t.includes('like me to update') ||
+    t.includes('confirm this change') ||
+    t.includes('apply this change') ||
     t.includes('like me to apply')
   ) && t.includes('?');
 
   if (!isAsking) return null;
 
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: 5 }}
+    <motion.div
+      initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
-      className="flex items-center gap-2"
+      className="flex items-center gap-2 max-w-3xl mx-auto w-full"
     >
       <button
-        onClick={() => onSendMessage("Yes, please update my training plan with this change.")}
-        className="flex-1 py-2 px-4 bg-white/10 hover:bg-white/20 border border-white/10 text-white font-bold text-[10px] rounded-2xl flex items-center justify-center gap-2 transition-all active:scale-95 shadow-sm"
+        type="button"
+        onClick={() => onSendMessage('Yes, please update my training plan with this change.')}
+        className="flex-1 min-h-[44px] py-2 px-3.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer"
       >
-        <Check size={14} className="stroke-[3]" />
+        <Check size={14} className="stroke-[2.5]" />
         <span>Yes, Update Plan</span>
       </button>
       <button
-        onClick={() => onSendMessage("No, keep my current training plan.")}
-        className="flex-1 py-2 px-4 bg-white/[0.02] hover:bg-white/[0.05] border border-white/[0.05] text-slate-500 font-semibold text-[10px] rounded-2xl flex items-center justify-center gap-2 transition-all active:scale-95"
+        type="button"
+        onClick={() => onSendMessage('No, keep my current training plan.')}
+        className="flex-1 min-h-[44px] py-2 px-3.5 bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-slate-300 font-medium text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer"
       >
         <X size={14} />
         <span>Keep Current</span>
@@ -851,7 +945,7 @@ const FormattedCoachText: React.FC<{ text: string; isStreaming?: boolean }> = ({
       if (part.startsWith('**') && part.endsWith('**')) {
         const inner = part.slice(2, -2);
         return (
-          <strong key={i} className="font-bold text-white tracking-tight">
+          <strong key={i} className="font-semibold text-white">
             {highlightMetrics(inner)}
           </strong>
         );
@@ -861,17 +955,17 @@ const FormattedCoachText: React.FC<{ text: string; isStreaming?: boolean }> = ({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       {blocks.map((line, idx) => {
         const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} className="h-2" />;
+        if (!trimmed) return <div key={idx} className="h-1.5" />;
 
         // Headers
         if (trimmed.startsWith('### ') || trimmed.startsWith('## ')) {
           const content = trimmed.replace(/^#+\s*/, '');
           return (
-            <div key={idx} className="pt-2 pb-1">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.1em]">
+            <div key={idx} className="pt-1.5 pb-0.5">
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                 {content}
               </span>
             </div>
@@ -881,9 +975,9 @@ const FormattedCoachText: React.FC<{ text: string; isStreaming?: boolean }> = ({
         // Bullets
         if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
           return (
-            <div key={idx} className="flex items-start gap-3 pl-1 py-0.5 group/list">
-              <div className="w-1.5 h-1.5 rounded-full bg-emerald-500/50 mt-1.5 shrink-0 group-hover/list:bg-emerald-500 transition-colors" />
-              <div className="flex-1 text-slate-300 leading-relaxed">{renderLine(trimmed.slice(2))}</div>
+            <div key={idx} className="flex items-start gap-2.5 pl-0.5 py-0.5">
+              <span className="text-emerald-400/80 select-none mt-[1px]" aria-hidden="true">•</span>
+              <div className="flex-1 text-slate-200 leading-relaxed">{renderLine(trimmed.slice(2))}</div>
             </div>
           );
         }
@@ -892,20 +986,20 @@ const FormattedCoachText: React.FC<{ text: string; isStreaming?: boolean }> = ({
         const numMatch = trimmed.match(/^(\d+)\.\s+(.*)/);
         if (numMatch) {
           return (
-            <div key={idx} className="flex items-start gap-3 pl-1 py-0.5">
-              <span className="text-[10px] font-black text-slate-500 shrink-0 mt-0.5 w-4 text-right">
+            <div key={idx} className="flex items-start gap-2 pl-0.5 py-0.5">
+              <span className="text-[11px] font-mono font-semibold text-slate-400 shrink-0 mt-[2px] w-4 text-right tabular-nums">
                 {numMatch[1]}.
               </span>
-              <div className="flex-1 text-slate-300 leading-relaxed">{renderLine(numMatch[2])}</div>
+              <div className="flex-1 text-slate-200 leading-relaxed">{renderLine(numMatch[2])}</div>
             </div>
           );
         }
 
         return (
-          <p key={idx} className="text-slate-300 leading-relaxed font-medium tracking-tight">
+          <p key={idx} className="text-slate-200 leading-relaxed font-normal">
             {renderLine(line)}
             {isStreaming && idx === blocks.length - 1 && (
-              <span className="inline-block w-1 h-3 bg-emerald-400 ml-1.5 animate-pulse rounded-full" />
+              <span className="inline-block w-0.5 h-3.5 bg-emerald-400 ml-1 align-middle animate-pulse" />
             )}
           </p>
         );
@@ -919,17 +1013,14 @@ const highlightMetrics = (content: string) => {
   const segments = content.split(pattern);
   return segments.map((seg, idx) => {
     if (seg.match(pattern)) {
-      const isWatts = /W|watts|FTP/i.test(seg);
-      const isHr = /bpm/i.test(seg);
-      const isZone = /Zone|Z\d/i.test(seg);
-      
-      let colorClass = 'text-slate-200 bg-white/5';
-      if (isWatts) colorClass = 'text-slate-200 bg-white/10';
-      if (isHr) colorClass = 'text-slate-300 bg-white/5';
-      if (isZone) colorClass = 'text-slate-200 bg-white/10';
-
+      const isPowerOrZone = /W|watts|FTP|Zone|Z\d|TSS|VO2|Threshold|Sweet\s*Spot/i.test(seg);
       return (
-        <span key={idx} className={`font-mono font-bold px-1 rounded-md ${colorClass} border border-white/5`}>
+        <span
+          key={idx}
+          className={`font-mono font-semibold tabular-nums ${
+            isPowerOrZone ? 'text-emerald-300' : 'text-white'
+          }`}
+        >
           {seg}
         </span>
       );

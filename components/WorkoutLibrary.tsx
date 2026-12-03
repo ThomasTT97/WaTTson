@@ -1,13 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
-  Search, Clock, Zap, BookOpen, Calendar, Check, Loader2, ArrowRight, 
-  ChevronDown, ChevronRight, X, Activity 
+  Search, Clock, Zap, Calendar, Check, Loader2, ArrowRight, 
+  ChevronRight, X, Activity, Coffee, Bike, Gauge, Flame, TrendingUp, Dumbbell 
 } from 'lucide-react';
 import { LibraryWorkout, WORKOUT_LIBRARY } from '../services/workoutLibrary';
 import { IntervalsCredentials, PlannedWorkout, formatDuration } from '../types';
 import { uploadWorkout } from '../services/intervalsService';
 import { 
-  isEnduranceWorkout, 
   VisualProfileChart, 
   GroupedWorkoutStepsList, 
   calculateWorkoutAverageWatts 
@@ -18,6 +17,14 @@ interface WorkoutLibraryProps {
   ftp: number;
   creds: IntervalsCredentials;
   hasRideToday?: boolean;
+  allowedSports?: LibraryWorkout['sport'][];
+  replaceContext?: {
+    dateStr: string;
+    dateLabel: string;
+    currentFocus: string;
+    isAdditionalSession?: boolean;
+  };
+  onSelectForReplace?: (workout: LibraryWorkout) => void;
   onApplyAsSuggestion: (workout: LibraryWorkout, appendAsSecondSession?: boolean) => void;
   onClose: () => void;
   onWorkoutUploaded?: (event: PlannedWorkout) => void;
@@ -29,31 +36,88 @@ interface WorkoutLibraryProps {
   ) => void;
 }
 
+const CATEGORY_META: Record<
+  LibraryWorkout['category'],
+  {
+    subtitle: string;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+    accentText: string;
+    iconBox: string;
+    activeBorder: string;
+  }
+> = {
+  'Recovery': {
+    subtitle: 'Active flush',
+    icon: Coffee,
+    accentText: 'text-emerald-400',
+    iconBox: 'bg-emerald-500/12 border-emerald-500/25 text-emerald-400',
+    activeBorder: 'bg-emerald-500/10 border-emerald-400/45'
+  },
+  'Endurance': {
+    subtitle: 'Zone 2 base',
+    icon: Bike,
+    accentText: 'text-blue-400',
+    iconBox: 'bg-blue-500/12 border-blue-500/25 text-blue-400',
+    activeBorder: 'bg-blue-500/10 border-blue-400/45'
+  },
+  'Tempo/Sweet Spot': {
+    subtitle: '88–94% FTP',
+    icon: Gauge,
+    accentText: 'text-amber-400',
+    iconBox: 'bg-amber-500/12 border-amber-500/25 text-amber-400',
+    activeBorder: 'bg-amber-500/10 border-amber-400/45'
+  },
+  'Threshold': {
+    subtitle: 'Sustained FTP',
+    icon: TrendingUp,
+    accentText: 'text-orange-400',
+    iconBox: 'bg-orange-500/12 border-orange-500/25 text-orange-400',
+    activeBorder: 'bg-orange-500/10 border-orange-400/45'
+  },
+  'VO2 Max': {
+    subtitle: 'Aerobic cap',
+    icon: Zap,
+    accentText: 'text-rose-400',
+    iconBox: 'bg-rose-500/12 border-rose-500/25 text-rose-400',
+    activeBorder: 'bg-rose-500/10 border-rose-400/45'
+  },
+  'Anaerobic': {
+    subtitle: 'Peak sprints',
+    icon: Flame,
+    accentText: 'text-purple-400',
+    iconBox: 'bg-purple-500/12 border-purple-500/25 text-purple-400',
+    activeBorder: 'bg-purple-500/10 border-purple-400/45'
+  },
+  'Strength & Mobility': {
+    subtitle: 'Force & core',
+    icon: Dumbbell,
+    accentText: 'text-teal-400',
+    iconBox: 'bg-teal-500/12 border-teal-500/25 text-teal-400',
+    activeBorder: 'bg-teal-500/10 border-teal-400/45'
+  }
+};
+
 export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
   ftp = 250,
   creds,
   hasRideToday = false,
+  allowedSports,
+  replaceContext,
+  onSelectForReplace,
   onApplyAsSuggestion,
   onClose,
   onWorkoutUploaded,
   onAddToWeeklyPlan
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  
-  // Track expanded categories - all collapsed by default
-  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({
-    'Recovery': false,
-    'Endurance': false,
-    'Tempo/Sweet Spot': false,
-    'Threshold': false,
-    'VO2 Max': false,
-    'Anaerobic': false,
-  });
+  const [activeCategory, setActiveCategory] = useState<LibraryWorkout['category'] | null>(null);
+  const workoutsPanelRef = useRef<HTMLDivElement | null>(null);
 
   const [selectedWorkout, setSelectedWorkout] = useState<LibraryWorkout | null>(null);
   const [actionTab, setActionTab] = useState<'today' | 'schedule'>('today');
 
   const [uploadDate, setUploadDate] = useState<string>(() => {
+    if (replaceContext?.dateStr) return replaceContext.dateStr;
     const today = new Date();
     const y = today.getFullYear();
     const m = String(today.getMonth() + 1).padStart(2, '0');
@@ -74,46 +138,53 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
     'Tempo/Sweet Spot',
     'Threshold',
     'VO2 Max',
-    'Anaerobic'
+    'Anaerobic',
+    'Strength & Mobility'
   ];
 
-  // Group workouts by category and apply search filter
-  const groupedWorkouts = useMemo(() => {
+  // Group workouts by category respecting allowedSports
+  const workoutsByCategory = useMemo(() => {
     const groups: Record<string, LibraryWorkout[]> = {};
     categories.forEach(cat => {
       groups[cat] = [];
     });
 
     WORKOUT_LIBRARY.forEach(w => {
-      const matchesSearch = !searchTerm || 
-        w.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
-        w.category.toLowerCase().includes(searchTerm.toLowerCase());
-      
-      if (matchesSearch && groups[w.category]) {
+      if (allowedSports && allowedSports.length > 0 && !allowedSports.includes(w.sport)) {
+        return;
+      }
+      if (groups[w.category]) {
         groups[w.category].push(w);
       }
     });
 
     return groups;
-  }, [searchTerm]);
+  }, [allowedSports]);
 
-  // If search matches are found, auto-expand categories that have workouts
-  React.useEffect(() => {
-    if (searchTerm) {
-      const newExpanded: Record<string, boolean> = {};
-      categories.forEach(cat => {
-        newExpanded[cat] = (groupedWorkouts[cat] || []).length > 0;
-      });
-      setExpandedCategories(newExpanded);
+  // Search results across all allowed workouts
+  const searchResults = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return [];
+    return WORKOUT_LIBRARY.filter(w => {
+      if (allowedSports && allowedSports.length > 0 && !allowedSports.includes(w.sport)) {
+        return false;
+      }
+      return (
+        w.title.toLowerCase().includes(q) ||
+        w.category.toLowerCase().includes(q) ||
+        w.sport.toLowerCase().includes(q) ||
+        w.description.toLowerCase().includes(q)
+      );
+    });
+  }, [searchTerm, allowedSports]);
+
+  useEffect(() => {
+    if (activeCategory && workoutsPanelRef.current) {
+      workoutsPanelRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [searchTerm, groupedWorkouts]);
+  }, [activeCategory]);
 
-  const toggleCategory = (cat: string) => {
-    setExpandedCategories(prev => ({
-      ...prev,
-      [cat]: !prev[cat]
-    }));
-  };
+  const visibleCategories = categories.filter(cat => (workoutsByCategory[cat] || []).length > 0);
 
   // Format Intervals.icu plain-text format
   const getIntervalsText = (workout: LibraryWorkout) => {
@@ -205,16 +276,29 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
       case 'Threshold': return 'text-orange-400 bg-white/[0.03] border-white/10';
       case 'VO2 Max': return 'text-rose-400 bg-white/[0.03] border-white/10';
       case 'Anaerobic': return 'text-purple-400 bg-white/[0.03] border-white/10';
+      case 'Strength & Mobility': return 'text-teal-400 bg-white/[0.03] border-white/10';
       default: return 'text-slate-400 bg-white/[0.03] border-white/10';
     }
+  };
+
+  const openWorkoutDetail = (workout: LibraryWorkout) => {
+    setSelectedWorkout(workout);
+    setActionTab('today');
+    setAddAsSecondSession(hasRideToday);
+    setUploadError(null);
+    setUploadSuccess(false);
+    setPlanAddedSuccess(false);
+    setAppliedSuccess(false);
   };
 
   const formatDisplayDuration = (mins: number) => {
     return formatDuration(mins);
   };
 
+  const activeWorkouts = activeCategory ? (workoutsByCategory[activeCategory] || []) : [];
+
   return (
-    <div className="space-y-3 animate-in fade-in duration-200">
+    <div className="space-y-3.5 animate-in fade-in duration-200">
       {/* Search Input */}
       <div className="relative">
         <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={13} />
@@ -223,107 +307,163 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
           placeholder="Search by category, name, intervals..."
           value={searchTerm}
           onChange={e => setSearchTerm(e.target.value)}
-          className="w-full pl-9 pr-4 py-2 bg-white/[0.02] border border-white/[0.08] rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-white/20 transition-colors"
+          className="w-full pl-9 pr-9 py-2.5 bg-white/[0.02] border border-white/[0.08] rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-white/25 transition-colors"
         />
         {searchTerm && (
           <button 
+            type="button"
             onClick={() => setSearchTerm('')}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer"
+            aria-label="Clear search"
+            className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer"
           >
-            ✕
+            <X size={13} />
           </button>
         )}
       </div>
 
-      {/* Expandable Categories List */}
-      <div className="space-y-2">
-        {categories.map(category => {
-          const list = groupedWorkouts[category] || [];
-          const isExpanded = !!expandedCategories[category];
-          const hasWorkouts = list.length > 0;
-
-          // Hide empty categories during search
-          if (searchTerm && !hasWorkouts) return null;
-
-          return (
-            <div 
-              key={category} 
-              className={`rounded-xl border transition-all overflow-hidden ${
-                isExpanded 
-                  ? 'bg-white/[0.02] border-white/[0.1]' 
-                  : 'bg-white/[0.01] border-white/[0.06] hover:border-white/10'
-              }`}
-            >
-              {/* Category Bar */}
-              <button
-                onClick={() => toggleCategory(category)}
-                className="w-full px-4 py-3 flex items-center justify-between transition-colors focus:outline-none cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <span className={`px-2 py-0.5 rounded text-[8.5px] font-bold uppercase tracking-wider border ${getCategoryColor(category)}`}>
-                    {category}
-                  </span>
-                  <span className="text-[9.5px] font-medium text-slate-400 font-mono">
-                    ({list.length})
-                  </span>
-                </div>
-                <div className="text-slate-400 hover:text-white transition-colors">
-                  {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                </div>
-              </button>
-
-              {/* Workout Titles Under Expanded Category */}
-              {isExpanded && (
-                <div className="border-t border-white/[0.06] bg-black/20 divide-y divide-white/[0.04]">
-                  {hasWorkouts ? (
-                    list.map(workout => (
-                      <button
-                        key={workout.id}
-                        onClick={() => {
-                          setSelectedWorkout(workout);
-                          setActionTab('today');
-                          setAddAsSecondSession(hasRideToday);
-                          setUploadError(null);
-                          setUploadSuccess(false);
-                          setPlanAddedSuccess(false);
-                          setAppliedSuccess(false);
-                        }}
-                        className="w-full px-4 py-2.5 text-left hover:bg-white/[0.03] transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                      >
-                        <div className="flex flex-col gap-0.5 min-w-0">
-                          <span className="text-xs text-white font-medium tracking-normal hover:text-slate-200 truncate">
-                            {workout.title}
-                          </span>
-                          <span className="text-[7.5px] font-bold uppercase tracking-wider text-slate-500">
-                            {workout.sport}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-[9px] text-slate-400 uppercase tracking-wider bg-white/[0.03] px-2 py-0.5 rounded border border-white/5">
-                            {formatDisplayDuration(workout.duration_minutes)}
-                          </span>
-                          <span className="text-[9px] text-amber-400 font-mono">
-                            {workout.tss} TSS
-                          </span>
-                        </div>
-                      </button>
-                    ))
-                  ) : (
-                    <div className="px-4 py-2.5 text-center text-[10px] text-slate-400 font-medium">
-                      No matches in this category
+      {searchTerm.trim() ? (
+        /* Search Results View */
+        <div className="rounded-2xl border border-white/[0.07] bg-white/[0.015] overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-300">
+              Search Results
+            </span>
+            <span className="text-[11px] text-slate-400 tabular-nums font-mono">
+              {searchResults.length} {searchResults.length === 1 ? 'workout' : 'workouts'}
+            </span>
+          </div>
+          {searchResults.length > 0 ? (
+            <div className="divide-y divide-white/[0.05]">
+              {searchResults.map(workout => (
+                <button
+                  key={workout.id}
+                  type="button"
+                  onClick={() => openWorkoutDetail(workout)}
+                  className="w-full px-4 py-3 text-left hover:bg-white/[0.03] active:bg-white/[0.05] transition-colors flex items-center justify-between gap-3 min-h-[56px] cursor-pointer"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-semibold text-white truncate">
+                      {workout.title}
+                    </p>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400 tabular-nums">
+                      <span>{workout.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{workout.sport}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatDisplayDuration(workout.duration_minutes)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-amber-400/90 font-mono">{workout.tss} TSS</span>
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                  <ChevronRight size={15} className="text-slate-500 shrink-0" />
+                </button>
+              ))}
             </div>
-          );
-        })}
-      </div>
+          ) : (
+            <div className="px-4 py-8 text-center text-xs text-slate-400">
+              No workouts match "{searchTerm.trim()}"
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* 2-Column Category Tiles Grid */}
+          <div className="grid grid-cols-2 gap-2.5">
+            {visibleCategories.map(category => {
+              const list = workoutsByCategory[category] || [];
+              const meta = CATEGORY_META[category];
+              const Icon = meta.icon;
+              const isSelected = activeCategory === category;
+
+              return (
+                <button
+                  key={category}
+                  type="button"
+                  onClick={() => setActiveCategory(isSelected ? null : category)}
+                  aria-expanded={isSelected}
+                  className={`p-3.5 rounded-2xl border text-left transition-all duration-150 active:scale-[0.98] min-h-[86px] flex flex-col justify-between gap-2.5 cursor-pointer ${
+                    isSelected
+                      ? meta.activeBorder
+                      : 'bg-white/[0.02] border-white/[0.07] hover:bg-white/[0.04] hover:border-white/[0.14]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2 w-full">
+                    <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${meta.iconBox}`}>
+                      <Icon size={15} />
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-400 pt-0.5">
+                      {list.length} {list.length === 1 ? 'session' : 'sessions'}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-white truncate">
+                      {category}
+                    </p>
+                    <p className={`text-[11px] truncate mt-0.5 ${isSelected ? meta.accentText : 'text-slate-400'}`}>
+                      {meta.subtitle}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Revealed Workouts Under Selected Category Tile */}
+          {activeCategory && (
+            <div
+              ref={workoutsPanelRef}
+              className="rounded-2xl border border-white/[0.08] bg-white/[0.02] overflow-hidden animate-in fade-in duration-150"
+            >
+              <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h4 className="text-xs font-semibold text-white truncate">
+                    {activeCategory}
+                  </h4>
+                  <p className="text-[11px] text-slate-400 tabular-nums">
+                    {activeWorkouts.length} available {activeWorkouts.length === 1 ? 'workout' : 'workouts'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveCategory(null)}
+                  className="text-[11px] font-medium text-slate-400 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/[0.05] transition-colors cursor-pointer shrink-0"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="divide-y divide-white/[0.05]">
+                {activeWorkouts.map(workout => (
+                  <button
+                    key={workout.id}
+                    type="button"
+                    onClick={() => openWorkoutDetail(workout)}
+                    className="w-full px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors flex items-center justify-between gap-3 min-h-[56px] cursor-pointer"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-semibold text-white truncate">
+                        {workout.title}
+                      </p>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-400 tabular-nums">
+                        <span>{workout.sport}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatDisplayDuration(workout.duration_minutes)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-400/90 font-mono">{workout.tss} TSS</span>
+                      </div>
+                    </div>
+                    <ChevronRight size={15} className="text-slate-500 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       {/* Unified Workout Visualization Modal Card */}
       {selectedWorkout && (
         <div 
-          className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[240] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200"
           onClick={() => {
             setSelectedWorkout(null);
             setUploadError(null);
@@ -412,10 +552,13 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
               {/* Standardized Visual Profile and Intervals Cards */}
               {selectedWorkout.workout_steps && selectedWorkout.workout_steps.length > 0 && (
                 <div className="space-y-2">
-                  <VisualProfileChart 
-                    steps={selectedWorkout.workout_steps}
-                    currentFtp={ftp || undefined}
-                  />
+                  {selectedWorkout.sport !== 'Strength' && selectedWorkout.sport !== 'Mobility' && (
+                    <VisualProfileChart 
+                      steps={selectedWorkout.workout_steps}
+                      currentFtp={ftp || undefined}
+                      isNonCycling={selectedWorkout.sport !== 'Cycling'}
+                    />
+                  )}
                   <div className="bg-white/[0.02] border border-white/[0.06] rounded-xl p-3 space-y-1.5">
                     <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block border-b border-white/[0.06] pb-1">
                       main interval(s)
@@ -429,8 +572,25 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                 </div>
               )}
 
-              {/* Unified Action Tabs */}
+              {/* Unified Action Section */}
               <div className="border-t border-white/[0.06] pt-3 space-y-2.5">
+                {replaceContext && onSelectForReplace ? (
+                  <div className="space-y-2 animate-in fade-in duration-150">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const chosen = selectedWorkout;
+                        setSelectedWorkout(null);
+                        onSelectForReplace(chosen);
+                      }}
+                      className="w-full py-2.5 bg-blue-500 hover:bg-blue-400 text-slate-950 rounded-xl text-[10.5px] font-bold uppercase tracking-wider transition-all active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Replace {replaceContext.dateLabel} Workout</span>
+                      <ArrowRight size={12} />
+                    </button>
+                  </div>
+                ) : (
+                <>
                 <div className="flex p-0.5 rounded-xl bg-white/[0.02] border border-white/[0.06]">
                   <button
                     onClick={() => setActionTab('today')}
@@ -570,6 +730,8 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                       </div>
                     )}
                   </div>
+                )}
+                </>
                 )}
               </div>
             </div>

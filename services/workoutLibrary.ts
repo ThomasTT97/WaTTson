@@ -2,9 +2,9 @@ export interface LibraryWorkout {
   id: string;
   title: string;
   description: string;
-  category: 'Recovery' | 'Endurance' | 'Tempo/Sweet Spot' | 'Threshold' | 'VO2 Max' | 'Anaerobic';
+  category: 'Recovery' | 'Endurance' | 'Tempo/Sweet Spot' | 'Threshold' | 'VO2 Max' | 'Anaerobic' | 'Strength & Mobility';
   intensity: 'Easy' | 'Medium' | 'Hard' | 'Rest';
-  sport: 'Cycling' | 'Running' | 'Swimming';
+  sport: 'Cycling' | 'Running' | 'Swimming' | 'Strength' | 'Mobility';
   duration_minutes: number;
   tss: number;
   workout_steps: {
@@ -245,7 +245,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     duration_minutes: 60,
     tss: 58,
     workout_steps: [
-      { duration: 10, target_pct: 0.60, label: 'Aerobic warmup with openers' },
+      { duration: 12, target_pct: 0.60, label: 'Aerobic warmup with openers' },
       
       { duration: 2, target_pct: 0.95, label: 'Under block @ 95% FTP' },
       { duration: 1, target_pct: 1.05, label: 'Over surge @ 105% FTP' },
@@ -272,7 +272,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
       { duration: 2, target_pct: 0.95, label: 'Under block @ 95% FTP' },
       { duration: 1, target_pct: 1.05, label: 'Over surge @ 105% FTP' },
       
-      { duration: 6, target_pct: 0.50, label: 'Spinning cooldown' }
+      { duration: 11, target_pct: 0.50, label: 'Spinning cooldown' }
     ]
   },
   {
@@ -419,7 +419,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
       { duration: 0.5, target_pct: 1.25, label: 'Rønnestad Rep 2.10 @ 125% FTP' },
       { duration: 0.25, target_pct: 0.45, label: 'Spin recovery' },
       
-      { duration: 7.5, target_pct: 0.45, label: 'Easy spinning cooldown' }
+      { duration: 10, target_pct: 0.45, label: 'Easy spinning cooldown' }
     ]
   },
   {
@@ -547,7 +547,56 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
       { duration: 1, target_pct: 1.30, label: 'Sprint 9 (50m)' },
       { duration: 1, target_pct: 0.40, label: 'Rest' },
       { duration: 1, target_pct: 1.30, label: 'Sprint 10 (50m)' },
-      { duration: 5, target_pct: 0.50, label: 'Cool-down' }
+      { duration: 6, target_pct: 0.50, label: 'Cool-down' }
+    ]
+  },
+
+  // --- STRENGTH & MOBILITY ---
+  {
+    id: 'gym_strength_45',
+    title: 'Gym & Strength (45m)',
+    description: 'Lower-body force, single-leg stability, and core bracing tailored for endurance athletes.',
+    category: 'Strength & Mobility',
+    intensity: 'Medium',
+    sport: 'Strength',
+    duration_minutes: 45,
+    tss: 30,
+    workout_steps: [
+      { duration: 8, target_pct: 0, label: 'Dynamic hip & ankle mobility warm-up' },
+      { duration: 15, target_pct: 0, label: 'Primary lifts: Goblet / Back Squats (3x6-8)' },
+      { duration: 15, target_pct: 0, label: 'Single-leg work: Bulgarian Split Squats & RDL (3x8)' },
+      { duration: 7, target_pct: 0, label: 'Anti-rotation core & cooldown stretch' }
+    ]
+  },
+  {
+    id: 'gym_strength_60',
+    title: 'Gym & Strength (1h)',
+    description: 'Comprehensive full-body strength session targeting maximal leg power, posterior chain resilience, and trunk stability.',
+    category: 'Strength & Mobility',
+    intensity: 'Medium',
+    sport: 'Strength',
+    duration_minutes: 60,
+    tss: 42,
+    workout_steps: [
+      { duration: 10, target_pct: 0, label: 'Mobility & activation warm-up' },
+      { duration: 20, target_pct: 0, label: 'Compound lower body: Trap-Bar Deadlift / Squat (4x5)' },
+      { duration: 20, target_pct: 0, label: 'Unilateral & upper pull: Split Squats + Rows (3x8)' },
+      { duration: 10, target_pct: 0, label: 'Core stability & decompression' }
+    ]
+  },
+  {
+    id: 'core_mobility_30',
+    title: 'Core & Mobility (30m)',
+    description: 'Low-fatigue core activation, thoracic mobility, and hip-flexor release to preserve posture and pedaling efficiency.',
+    category: 'Strength & Mobility',
+    intensity: 'Easy',
+    sport: 'Mobility',
+    duration_minutes: 30,
+    tss: 12,
+    workout_steps: [
+      { duration: 8, target_pct: 0, label: 'Thoracic & hip flow sequence' },
+      { duration: 15, target_pct: 0, label: 'Glute bridges, deadbugs & plank variations' },
+      { duration: 7, target_pct: 0, label: 'Guided deep breathing & hamstring release' }
     ]
   }
 ];

@@ -46,7 +46,7 @@ import {
   getThreeMonthReviewPrompt
 } from "./promptTemplates";
 import { detectIntervalsFromLaps } from "./intervalsService";
-import { matchWorkoutToLibrary } from "./workoutLibrary";
+import { matchWorkoutToLibrary, WORKOUT_LIBRARY } from "./workoutLibrary";
 import { generateDataDrivenRestRationale } from "./restRationaleService";
 import {
   parsePlanDirectives,
@@ -61,6 +61,7 @@ import {
   detectWorkoutFocusType,
   buildStructuredWorkoutForType,
   isNonCyclingFocus,
+  isFocusTypeAllowedBySettings,
   WorkoutFocusType
 } from "./directiveService";
 
@@ -913,13 +914,51 @@ export const getDailySuggestion = async (
         }
       }
     } catch {}
+
+    // Enforce discipline settings: never return gym/strength or other disabled disciplines unless explicitly requested
+    const scrubSuggestionOption = (opt: any, explicitRuleType?: WorkoutFocusType) => {
+      if (!opt || opt.intensity === 'Rest') return opt;
+      const optType = detectWorkoutFocusType(`${opt.title || ''} ${opt.description || ''}`);
+      if (optType && explicitRuleType !== optType && !isFocusTypeAllowedBySettings(optType, trainingMode, supplementaryDisciplines)) {
+        const dur = opt.duration_minutes || 60;
+        const primaryType: WorkoutFocusType = trainingMode === 'running' ? 'run' : (dur >= 60 ? 'endurance' : 'recovery');
+        const built = buildStructuredWorkoutForType(primaryType, dur, ftp || 250);
+        const mappedInt: 'Low' | 'Moderate' | 'High' = built.intensity === 'Easy' ? 'Low' : built.intensity === 'Hard' ? 'High' : 'Moderate';
+        return {
+          title: built.focus,
+          description: built.why,
+          intensity: mappedInt,
+          duration_minutes: dur,
+          type: 'endurance',
+          tss: built.load_target,
+          workout_steps: built.workout_steps
+        };
+      }
+      return opt;
+    };
+
+    try {
+      const schedMapCheck = parseDetailedScheduleFromDirective(storedPlanCtx);
+      const ruleCheck = schedMapCheck ? (schedMapCheck.byDate[targetStr] || schedMapCheck.byWeekday[targetDayShort] || null) : null;
+      if (result.primary) {
+        result.primary = scrubSuggestionOption(result.primary, ruleCheck?.workoutType);
+      }
+      if (result.alternative) {
+        result.alternative = scrubSuggestionOption(result.alternative);
+      }
+    } catch {}
   }
   setCache(cacheKey, result);
   return result;
   });
 };
 
-export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: string | null, trainingMode: TrainingMode = 'cycling'): WeeklyBriefing => {
+export const normalizeBriefingDays = (
+  briefing: WeeklyBriefing,
+  planContext?: string | null,
+  trainingMode: TrainingMode = 'cycling',
+  supplementaryDisciplines: SupplementaryDiscipline[] = []
+): WeeklyBriefing => {
   if (!briefing || !briefing.days) return briefing;
 
   let ftp = briefing.ftp;
@@ -1079,6 +1118,23 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
 
     if (!isRest && !isCommute && !day.manualOverride) {
       const requestedType = customRule?.workoutType || detectWorkoutFocusType(currentDay.focus);
+      const explicitlyOrdered = Boolean(customRule?.workoutType && customRule.workoutType === requestedType);
+      const isAllowed = isFocusTypeAllowedBySettings(requestedType, trainingMode, supplementaryDisciplines);
+
+      if (requestedType && !explicitlyOrdered && !isAllowed) {
+        const primaryType: WorkoutFocusType = trainingMode === 'running' ? 'run' : (targetDuration >= 60 ? 'endurance' : 'recovery');
+        const built = buildStructuredWorkoutForType(primaryType, targetDuration, ftp);
+        return {
+          ...currentDay,
+          focus: built.focus,
+          intensity: built.intensity,
+          workout_steps: built.workout_steps,
+          duration_target: targetDuration,
+          load_target: built.load_target,
+          why: built.why
+        };
+      }
+
       const isNonCycling = isNonCyclingFocus(currentDay.focus) || requestedType === 'strength' || requestedType === 'mobility' || requestedType === 'run' || requestedType === 'swim';
 
       if (isNonCycling) {
@@ -1096,7 +1152,7 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
         const fallbackNonCycling: WorkoutFocusType =
           requestedType === 'strength' || requestedType === 'mobility' || requestedType === 'run' || requestedType === 'swim'
             ? requestedType
-            : 'strength';
+            : (trainingMode === 'running' ? 'run' : 'endurance');
         const built = buildStructuredWorkoutForType(fallbackNonCycling, targetDuration, ftp);
         return {
           ...currentDay,
@@ -1193,6 +1249,32 @@ export const normalizeBriefingDays = (briefing: WeeklyBriefing, planContext?: st
     }
     
     if (currentDay.workout_steps && currentDay.workout_steps.length > 0) {
+      if (currentDay.manualOverride && currentDay.focus) {
+        const normFocus = currentDay.focus.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\b(ride|workout|session)\b/g, '').replace(/\s+/g, ' ').trim();
+        const libMatch = WORKOUT_LIBRARY.find(w => {
+          const normTitle = w.title.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\b(ride|workout|session)\b/g, '').replace(/\s+/g, ' ').trim();
+          return normFocus === normTitle;
+        });
+        if (libMatch) {
+          const curStepSum = currentDay.workout_steps.reduce((sum, s) => sum + (s.duration || 0), 0);
+          if (Math.abs(curStepSum - libMatch.duration_minutes) > 0.5 || Math.abs((currentDay.duration_target || 0) - libMatch.duration_minutes) > 0.5) {
+            const isStrengthOrMob = libMatch.sport === 'Strength' || libMatch.sport === 'Mobility';
+            return {
+              ...currentDay,
+              duration_target: libMatch.duration_minutes,
+              load_target: libMatch.tss,
+              workout_steps: libMatch.workout_steps.map(step => ({
+                duration: step.duration,
+                target_pct: isStrengthOrMob ? 0 : step.target_pct,
+                target_watts: isStrengthOrMob ? 0 : Math.round(step.target_pct * ftp),
+                label: isStrengthOrMob || step.target_pct <= 0
+                  ? `${formatDuration(step.duration)} ${step.label}`
+                  : `${formatDuration(step.duration)} ${step.label} (${Math.round(step.target_pct * 100)}% FTP)`
+              }))
+            };
+          }
+        }
+      }
       const sanitizedSteps = isNonCyclingFocus(currentDay.focus)
         ? currentDay.workout_steps.map(s => ({ ...s, target_watts: 0, target_pct: 0 }))
         : sanitizeWorkoutSteps(currentDay.workout_steps, ftp);
@@ -1426,7 +1508,7 @@ export const getWeeklyBriefing = async (
   
   if (!force) {
     const cached = getCache(cacheKey);
-    if (cached) return normalizeBriefingDays(cached, planContext, trainingMode);
+    if (cached) return normalizeBriefingDays(cached, planContext, trainingMode, supplementaryDisciplines);
   }
 
   return withInFlightDedup(`${force ? 'force:' : ''}${cacheKey}`, async () => {
@@ -1613,7 +1695,7 @@ export const getWeeklyBriefing = async (
     }
   });
   const rawResult = safeParseJSON(response.text) as WeeklyBriefing;
-  const result = normalizeBriefingDays(rawResult, planContext, trainingMode);
+  const result = normalizeBriefingDays(rawResult, planContext, trainingMode, supplementaryDisciplines);
   result.ftp = ftp || 250;
   setCache(cacheKey, result);
   return result;

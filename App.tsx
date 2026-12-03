@@ -32,25 +32,29 @@ import {
   parseBriefingDayDate,
   parseDetailedScheduleFromDirective,
   isSecondSessionDirective,
-  isNonCyclingFocus
+  isNonCyclingFocus,
+  stripDirectivesForDisabledDiscipline,
+  detectWorkoutFocusType,
+  isFocusTypeAllowedBySettings
 } from './services/directiveService';
 import { ActivityCard } from './components/ActivityCard';
 import { SuggestedWorkoutCard, formatPlannedRideTitle, PlannedWorkoutSyncStatus } from './components/SuggestedWorkoutCard';
 import { ChatWindow } from './components/ChatWindow';
 import { 
+  PlanAndChangeModal,
   DayDurationItem, 
   formatDurationDisplay, 
   parseScheduleDirective, 
   AVAILABILITY_STORAGE_KEY 
 } from './components/PlanAndChangeModal';
 
+import { WorkoutLibrary } from './components/WorkoutLibrary';
+import { ChangelogModal } from './components/ChangelogModal';
+import { APP_VERSION, APP_RELEASES, LATEST_RELEASE, LAST_SEEN_VERSION_KEY } from './services/changelog';
 const RiderPowerCurve = lazy(() => import('./components/RiderPowerCurve').then(m => ({ default: m.RiderPowerCurve })));
 const AerobicEfficiencyDecouplingChart = lazy(() => import('./components/AerobicEfficiencyDecouplingChart').then(m => ({ default: m.AerobicEfficiencyDecouplingChart })));
 const CoachingModal = lazy(() => import('./components/CoachingModal').then(m => ({ default: m.CoachingModal })));
-const ChangelogModal = lazy(() => import('./components/ChangelogModal').then(m => ({ default: m.ChangelogModal })));
-const WorkoutLibrary = lazy(() => import('./components/WorkoutLibrary').then(m => ({ default: m.WorkoutLibrary })));
 const MethodologyInfo = lazy(() => import('./components/MethodologyInfo').then(m => ({ default: m.MethodologyInfo })));
-const PlanAndChangeModal = lazy(() => import('./components/PlanAndChangeModal').then(m => ({ default: m.PlanAndChangeModal })));
 import { LibraryWorkout } from './services/workoutLibrary';
 import { generateDataDrivenRestRationale } from './services/restRationaleService';
 import { StepLabel, getStepPhaseLabel, GroupedWorkoutStepsList, scaleLabelWatts, isEnduranceWorkout, VisualProfileChart, calculateWorkoutAverageWatts } from './components/StepLabel';
@@ -191,13 +195,35 @@ export const getChatClearedKey = (uid?: string | null): string => {
   return 'wattson_chat_cleared_guest';
 };
 
-const APP_VERSION = '1.1.1';
-const APP_CHANGELOG = [
-  "New: Version changelog popup to keep you informed of updates.",
-  "Fix: Resolved iOS layout scaling issues when keyboard is active. The screen no longer shifts up and the bottom bar correctly hides.",
-  "Improvement: Maximized screen real-estate by removing dead space.",
-  "Update: Reorganized Training Plan and Recovery Advice on the home screen for better visibility."
-];
+const ALL_SUPPLEMENTARY_DISCIPLINES: SupplementaryDiscipline[] = ['strength', 'running', 'swimming', 'mobility', 'cycling'];
+
+const isSupplementaryDisciplineAllowed = (
+  disc: SupplementaryDiscipline,
+  mode: TrainingMode,
+  supp: SupplementaryDiscipline[]
+): boolean => {
+  if (disc === 'strength') return supp.includes('strength');
+  if (disc === 'mobility') return supp.includes('mobility');
+  if (disc === 'running') return mode === 'running' || mode === 'triathlon' || supp.includes('running');
+  if (disc === 'swimming') return mode === 'triathlon' || supp.includes('swimming');
+  if (disc === 'cycling') return mode === 'cycling' || mode === 'triathlon' || supp.includes('cycling');
+  return false;
+};
+
+const scrubDisallowedDirectives = (
+  ctx: string | null | undefined,
+  mode: TrainingMode,
+  supp: SupplementaryDiscipline[]
+): string | null => {
+  if (!ctx) return null;
+  let updated: string | null = ctx;
+  for (const disc of ALL_SUPPLEMENTARY_DISCIPLINES) {
+    if (!isSupplementaryDisciplineAllowed(disc, mode, supp)) {
+      updated = stripDirectivesForDisabledDiscipline(updated, disc);
+    }
+  }
+  return updated;
+};
 
 const App: React.FC = () => {
   const [creds, setCreds] = useState<IntervalsCredentials | null>(() => {
@@ -307,13 +333,31 @@ const App: React.FC = () => {
       const saved = localStorage.getItem('wattson_saved_weekly_briefing');
       const savedCtx = localStorage.getItem('wattson_plan_context');
       const userFtp = Number(localStorage.getItem('wattson_ftp')) || 250;
+      const savedMode = (localStorage.getItem('wattson_training_mode') as TrainingMode) || 'cycling';
+      let savedSupp: SupplementaryDiscipline[] = [];
+      try {
+        const rawSupp = localStorage.getItem('wattson_supplementary_disciplines');
+        if (rawSupp) {
+          const parsedSupp = JSON.parse(rawSupp);
+          if (Array.isArray(parsedSupp)) savedSupp = parsedSupp;
+        }
+      } catch {}
+      const cleanedCtx = scrubDisallowedDirectives(savedCtx, savedMode, savedSupp);
+      if (cleanedCtx !== savedCtx) {
+        if (cleanedCtx) safeSetItem('wattson_plan_context', cleanedCtx);
+        else localStorage.removeItem('wattson_plan_context');
+      }
       if (saved) {
         const parsed = JSON.parse(saved);
-        return harmonizeBriefingWithAvailability(normalizeBriefingDays(parsed, savedCtx), savedCtx, userFtp);
+        return harmonizeBriefingWithAvailability(
+          normalizeBriefingDays(parsed, cleanedCtx, savedMode, savedSupp),
+          cleanedCtx,
+          userFtp
+        );
       } else {
         const storedAvail = localStorage.getItem(AVAILABILITY_STORAGE_KEY);
         if (storedAvail) {
-          return harmonizeBriefingWithAvailability(null, savedCtx, userFtp);
+          return harmonizeBriefingWithAvailability(null, cleanedCtx, userFtp);
         }
       }
     } catch {}
@@ -347,6 +391,7 @@ const App: React.FC = () => {
   }, []);
 
   const [showRequestChangeModal, setShowRequestChangeModal] = useState(false);
+  const [replaceTarget, setReplaceTarget] = useState<{ day: WeeklyBriefing['days'][0]; date: Date } | null>(null);
   const [showDirectivesSubModal, setShowDirectivesSubModal] = useState(false);
   const [requestChangeInput, setRequestChangeInput] = useState('');
   const [lastAppliedTweak, setLastAppliedTweak] = useState<string | null>(null);
@@ -439,7 +484,22 @@ const App: React.FC = () => {
       const saved = localStorage.getItem('wattson_daily_cache');
       if (saved) {
         const parsed = JSON.parse(saved) as DailySuggestion;
-        if (parsed.date === toLocalDateStr(new Date())) return parsed;
+        if (parsed.date === toLocalDateStr(new Date())) {
+          const savedMode = (localStorage.getItem('wattson_training_mode') as TrainingMode) || 'cycling';
+          let savedSupp: SupplementaryDiscipline[] = [];
+          try {
+            const rawSupp = localStorage.getItem('wattson_supplementary_disciplines');
+            if (rawSupp) {
+              const p = JSON.parse(rawSupp);
+              if (Array.isArray(p)) savedSupp = p;
+            }
+          } catch {}
+          const focusType = detectWorkoutFocusType(parsed.primary?.title);
+          if (focusType && !isFocusTypeAllowedBySettings(focusType, savedMode, savedSupp)) {
+            return null;
+          }
+          return parsed;
+        }
       }
     } catch {}
     return null;
@@ -478,7 +538,7 @@ const App: React.FC = () => {
   const [showAdditionalStats, setShowAdditionalStats] = useState(false);
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library'>('main');
+  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library' | 'versions'>('main');
   const [riderProfileTab, setRiderProfileTab] = useState<'dna' | 'power' | 'aerobic'>('dna');
   const [userProfile, setUserProfile] = useState<UserProfileAnalysis | null>(null);
   const [isLoadingProfile, setIsLoadingProfile] = useState(false);
@@ -506,13 +566,8 @@ const App: React.FC = () => {
   const [syncingWorkout, setSyncingWorkout] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
   const [reasoningPopup, setReasoningPopup] = useState<{title: string, content: string} | null>(null);
-  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
 
   const isPlanUpdating = loadingWeeklyBriefing || loadingWeeks[1] || false;
-
-  const APP_VERSION = "1.1.0";
-
-  // Startup popups removed per user preference
 
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
@@ -569,10 +624,21 @@ const App: React.FC = () => {
     const parsed = parsePlanDirectives(raw);
     const { active, expired } = pruneExpiredDirectives(parsed);
     const serialized = serializePlanDirectives(active);
-    if (expired.length > 0) {
-      safeSetItem('wattson_plan_context', serialized);
+    const savedMode = (localStorage.getItem('wattson_training_mode') as TrainingMode) || 'cycling';
+    let savedSupp: SupplementaryDiscipline[] = [];
+    try {
+      const rawSupp = localStorage.getItem('wattson_supplementary_disciplines');
+      if (rawSupp) {
+        const p = JSON.parse(rawSupp);
+        if (Array.isArray(p)) savedSupp = p;
+      }
+    } catch {}
+    const cleaned = scrubDisallowedDirectives(serialized, savedMode, savedSupp);
+    if (expired.length > 0 || cleaned !== serialized) {
+      if (cleaned) safeSetItem('wattson_plan_context', cleaned);
+      else localStorage.removeItem('wattson_plan_context');
     }
-    return serialized || null;
+    return cleaned || null;
   });
   const [syncingDayInApp, setSyncingDayInApp] = useState<string | null>(null);
   const [removingDayInApp, setRemovingDayInApp] = useState<string | null>(null);
@@ -856,14 +922,49 @@ const App: React.FC = () => {
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
-  const handleRemoveWorkout = (date: Date) => {
+  const handleRemoveWorkout = (date: Date, day?: WeeklyBriefing['days'][0]) => {
     const dateStr = toLocalDateStr(date);
-    handleApplyScheduleChange(`Make ${dateStr} a Rest Day`);
+    if (day?.isAdditionalSession) {
+      const targetToken = normalizeWeekdayToken(date.toLocaleDateString('en-US', { weekday: 'short' }));
+      const parsedDirs = parsePlanDirectives(planContextRef.current);
+      const remaining = parsedDirs.filter(d => {
+        if (!isSecondSessionDirective(d.text)) return true;
+        const secMap = parseDetailedScheduleFromDirective(JSON.stringify([d]));
+        const matchesDate = Boolean(secMap?.additionalByDate?.[dateStr]?.length);
+        const matchesToken = Boolean(targetToken && secMap?.additionalByWeekday?.[targetToken]?.length);
+        return !(matchesDate || matchesToken);
+      });
+      const nextCtx = serializePlanDirectives(remaining) || null;
+      planContextRef.current = nextCtx;
+      setPlanContext(nextCtx);
+      if (nextCtx) safeSetItem('wattson_plan_context', nextCtx);
+      else localStorage.removeItem('wattson_plan_context');
+
+      if (weeklyBriefingRef.current) {
+        const strippedDays = (weeklyBriefingRef.current.days || []).filter(entry => entry !== day);
+        const nextBriefing = harmonizeBriefingWithAvailability(
+          normalizeBriefingDays({ ...weeklyBriefingRef.current, days: strippedDays }, nextCtx, trainingModeRef.current, supplementaryDisciplinesRef.current),
+          nextCtx,
+          ftp || 250
+        );
+        weeklyBriefingRef.current = nextBriefing;
+        setWeeklyBriefing(nextBriefing);
+        const nextStr = JSON.stringify(nextBriefing);
+        safeSetItem('wattson_saved_weekly_briefing', nextStr);
+        if (currentUserRef.current) {
+          syncToCloud({
+            planContext: nextCtx || '',
+            weeklyBriefingJson: nextStr
+          });
+        }
+      }
+      return;
+    }
+    handleApplyScheduleChange(`Make ${dateStr} a Rest Day`, undefined, 1, false);
   };
 
-  const handleReplaceWorkout = (date: Date) => {
-    const dateStr = toLocalDateStr(date);
-    handleApplyScheduleChange(`Replace workout on ${dateStr} with a 45m Gym & Strength session`);
+  const handleReplaceWorkout = (day: WeeklyBriefing['days'][0], date: Date) => {
+    setReplaceTarget({ day, date });
   };
 
   const handleApplyScheduleChange = (
@@ -1560,6 +1661,26 @@ const App: React.FC = () => {
   const [showGoalEditor, setShowGoalEditor] = useState(false);
   const [methodologyInfo, setMethodologyInfo] = useState<TrainingMethodology | null>(null);
   const [showChangelog, setShowChangelog] = useState(false);
+  const hasCheckedUpdateRef = useRef(false);
+
+  const dismissChangelog = () => {
+    safeSetItem(LAST_SEEN_VERSION_KEY, APP_VERSION);
+    setShowChangelog(false);
+  };
+
+  useEffect(() => {
+    if (!creds || hasCheckedUpdateRef.current) return;
+    if (loading && (!activities || activities.length === 0)) return;
+    hasCheckedUpdateRef.current = true;
+    try {
+      const lastSeenVersion = localStorage.getItem(LAST_SEEN_VERSION_KEY);
+      if (lastSeenVersion !== APP_VERSION) {
+        setShowChangelog(true);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [creds, loading, activities]);
   const [formKey, setFormKey] = useState(creds?.apiKey || '');
   const [formId, setFormId] = useState(creds?.athleteId || '');
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
@@ -1658,7 +1779,7 @@ const App: React.FC = () => {
     if (storedSupp) {
       try {
         const parsed = JSON.parse(storedSupp);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           updates.supplementaryDisciplines = parsed as SupplementaryDiscipline[];
         }
       } catch {}
@@ -1826,9 +1947,20 @@ const App: React.FC = () => {
       if (profile.weeklyBriefingJson) {
         try {
           const parsed = JSON.parse(profile.weeklyBriefingJson);
-          const effectivePlanContext = profile.planContext !== undefined ? profile.planContext : planContextRef.current;
+          const effectiveMode = profile.trainingMode || trainingModeRef.current || 'cycling';
+          const effectiveSupp = Array.isArray(profile.supplementaryDisciplines)
+            ? profile.supplementaryDisciplines
+            : supplementaryDisciplinesRef.current;
+          const rawPlanContext = profile.planContext !== undefined ? profile.planContext : planContextRef.current;
+          const effectivePlanContext = scrubDisallowedDirectives(rawPlanContext, effectiveMode, effectiveSupp);
+          if (effectivePlanContext !== rawPlanContext) {
+            planContextRef.current = effectivePlanContext;
+            setPlanContext(effectivePlanContext);
+            if (effectivePlanContext) safeSetItem('wattson_plan_context', effectivePlanContext);
+            else localStorage.removeItem('wattson_plan_context');
+          }
           const harmonized = harmonizeBriefingWithAvailability(
-            normalizeBriefingDays(parsed, effectivePlanContext),
+            normalizeBriefingDays(parsed, effectivePlanContext, effectiveMode, effectiveSupp),
             effectivePlanContext,
             profile.ftp || ftpRef.current || 250
           );
@@ -2491,21 +2623,32 @@ const App: React.FC = () => {
     }
   }, [activities, wellnessData, userGoal, suggestion, ftp, powerCurves, planContext, planMode, trainingMode, supplementaryDisciplines, trainingMethodology, lastAppliedTweak]);
 
-  // Immediate consistency check on startup: harmonize weeklyBriefing with saved availability
+  // Immediate consistency check on startup: harmonize weeklyBriefing with saved availability & training discipline settings
   useEffect(() => {
     const storedAvail = localStorage.getItem(AVAILABILITY_STORAGE_KEY);
     const savedCtx = localStorage.getItem('wattson_plan_context');
-    if (storedAvail || savedCtx || planContext) {
+    const modeNow = trainingModeRef.current || 'cycling';
+    const suppNow = supplementaryDisciplinesRef.current || [];
+    const cleanedCtx = scrubDisallowedDirectives(savedCtx || planContext, modeNow, suppNow);
+    if (cleanedCtx !== (savedCtx || planContext)) {
+      planContextRef.current = cleanedCtx;
+      setPlanContext(cleanedCtx);
+      if (cleanedCtx) safeSetItem('wattson_plan_context', cleanedCtx);
+      else localStorage.removeItem('wattson_plan_context');
+    }
+    if (storedAvail || cleanedCtx || weeklyBriefingRef.current) {
       setWeeklyBriefing(prev => {
-        const effectiveCtx = savedCtx || planContext;
-        const harmonized = harmonizeBriefingWithAvailability(prev, effectiveCtx, ftp || 250);
+        const normalizedPrev = prev
+          ? normalizeBriefingDays(prev, cleanedCtx, modeNow, suppNow)
+          : null;
+        const harmonized = harmonizeBriefingWithAvailability(normalizedPrev, cleanedCtx, ftp || 250);
         const prevStr = prev ? JSON.stringify(prev) : '';
         const harmonizedStr = JSON.stringify(harmonized);
         if (prevStr !== harmonizedStr) {
           safeSetItem('wattson_saved_weekly_briefing', harmonizedStr);
           if (currentUserRef.current) {
             syncToCloud({
-              ...(effectiveCtx ? { planContext: effectiveCtx } : {}),
+              ...(cleanedCtx !== (savedCtx || planContext) ? { planContext: cleanedCtx || '' } : cleanedCtx ? { planContext: cleanedCtx } : {}),
               weeklyBriefingJson: harmonizedStr
             });
           }
@@ -2610,6 +2753,16 @@ const App: React.FC = () => {
     safeSetItem('wattson_daily_cache', JSON.stringify(newSuggestion));
   };
 
+  const allowedLibrarySports = useMemo<LibraryWorkout['sport'][]>(() => {
+    const list: LibraryWorkout['sport'][] = [];
+    if (trainingMode !== 'running' || supplementaryDisciplines.includes('cycling')) list.push('Cycling');
+    if (trainingMode !== 'cycling' || supplementaryDisciplines.includes('running')) list.push('Running');
+    if (trainingMode === 'triathlon' || supplementaryDisciplines.includes('swimming')) list.push('Swimming');
+    if (supplementaryDisciplines.includes('strength')) list.push('Strength');
+    if (supplementaryDisciplines.includes('mobility')) list.push('Mobility');
+    return list;
+  }, [trainingMode, supplementaryDisciplines]);
+
   const addLibraryWorkoutToWeeklyPlan = (
     workout: LibraryWorkout,
     targetDateStr: string,
@@ -2631,6 +2784,7 @@ const App: React.FC = () => {
     const monthDay = targetDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     const dayName = `${weekday} (${monthDay})`;
     const activeFtp = ftp || 250;
+    const isStrengthOrMobility = workout.sport === 'Strength' || workout.sport === 'Mobility';
 
     const newDayEntry: WeeklyBriefing['days'][0] = {
       day: dayName,
@@ -2645,79 +2799,85 @@ const App: React.FC = () => {
         : {}),
       workout_steps: workout.workout_steps.map(step => ({
         duration: step.duration,
-        target_pct: step.target_pct,
-        target_watts: Math.round(step.target_pct * activeFtp),
-        label: `${formatDuration(step.duration)} ${step.label} (${Math.round(step.target_pct * 100)}% FTP)`
+        target_pct: isStrengthOrMobility ? 0 : step.target_pct,
+        target_watts: isStrengthOrMobility ? 0 : Math.round(step.target_pct * activeFtp),
+        label: isStrengthOrMobility || step.target_pct <= 0
+          ? `${formatDuration(step.duration)} ${step.label}`
+          : `${formatDuration(step.duration)} ${step.label} (${Math.round(step.target_pct * 100)}% FTP)`
       }))
     };
 
-    setWeeklyBriefing(prev => {
-      let updated: WeeklyBriefing;
+    const prev = weeklyBriefingRef.current;
+    let updated: WeeklyBriefing;
 
-      if (prev && Array.isArray(prev.days) && prev.days.length > 0) {
-        const dayOffsets: number[] = [];
-        let currentOffset = 0;
-        let prevDayStr = '';
+    if (prev && Array.isArray(prev.days) && prev.days.length > 0) {
+      const dayOffsets: number[] = [];
+      let currentOffset = 0;
+      let prevDayStr = '';
 
-        prev.days.forEach((d, idx) => {
-          if (idx > 0) {
-            const curDayNormalized = (d.day || '').trim().toLowerCase();
-            const prevDayNormalized = prevDayStr.trim().toLowerCase();
-            if (curDayNormalized !== prevDayNormalized) {
-              currentOffset += 1;
-            }
+      prev.days.forEach((d, idx) => {
+        if (idx > 0) {
+          const curDayNormalized = (d.day || '').trim().toLowerCase();
+          const prevDayNormalized = prevDayStr.trim().toLowerCase();
+          if (curDayNormalized !== prevDayNormalized) {
+            currentOffset += 1;
           }
-          dayOffsets.push(currentOffset);
-          prevDayStr = d.day || '';
-        });
+        }
+        dayOffsets.push(currentOffset);
+        prevDayStr = d.day || '';
+      });
 
-        const mapped = prev.days.map((d, idx) => {
-          const parsed = parseBriefingDayDate(d.day, today);
-          let resolvedDate: Date;
-          if (parsed) {
-            resolvedDate = parsed;
-          } else {
-            resolvedDate = new Date(today);
-            resolvedDate.setDate(today.getDate() + dayOffsets[idx]);
-          }
-          resolvedDate.setHours(0, 0, 0, 0);
-          return {
-            dayObj: d,
-            dateMs: resolvedDate.getTime(),
-            dateStr: toLocalDateStr(resolvedDate),
-            order: idx
-          };
-        });
-
-        const filtered = appendAsSecondSession
-          ? mapped.filter(item => item.dateStr !== normalizedTargetDateStr || !item.dayObj.isAdditionalSession)
-          : mapped.filter(item => item.dateStr !== normalizedTargetDateStr);
-        filtered.push({
-          dayObj: newDayEntry,
-          dateMs: targetDate.getTime(),
-          dateStr: normalizedTargetDateStr,
-          order: prev.days.length
-        });
-
-        filtered.sort((a, b) => a.dateMs - b.dateMs || a.order - b.order);
-
-        updated = {
-          ...prev,
-          days: filtered.map(item => item.dayObj)
+      const mapped = prev.days.map((d, idx) => {
+        const parsed = parseBriefingDayDate(d.day, today);
+        let resolvedDate: Date;
+        if (parsed) {
+          resolvedDate = parsed;
+        } else {
+          resolvedDate = new Date(today);
+          resolvedDate.setDate(today.getDate() + dayOffsets[idx]);
+        }
+        resolvedDate.setHours(0, 0, 0, 0);
+        return {
+          dayObj: d,
+          dateMs: resolvedDate.getTime(),
+          dateStr: toLocalDateStr(resolvedDate),
+          order: idx
         };
-      } else {
-        updated = {
-          phase: 'Custom Selection',
-          focus: formatPlannedRideTitle(workout.title),
-          outlook_summary: 'Custom workout added from the Workout Library.',
-          ftp: activeFtp,
-          days: [newDayEntry]
-        };
-      }
+      });
 
-      safeSetItem('wattson_saved_weekly_briefing', JSON.stringify(updated));
-      return updated;
-    });
+      const filtered = appendAsSecondSession
+        ? mapped.filter(item => item.dateStr !== normalizedTargetDateStr || !item.dayObj.isAdditionalSession)
+        : mapped.filter(item => item.dateStr !== normalizedTargetDateStr || Boolean(item.dayObj.isAdditionalSession));
+      filtered.push({
+        dayObj: newDayEntry,
+        dateMs: targetDate.getTime(),
+        dateStr: normalizedTargetDateStr,
+        order: prev.days.length
+      });
+
+      filtered.sort((a, b) => a.dateMs - b.dateMs || a.order - b.order);
+
+      updated = {
+        ...prev,
+        days: filtered.map(item => item.dayObj)
+      };
+    } else {
+      updated = {
+        phase: 'Custom Selection',
+        focus: formatPlannedRideTitle(workout.title),
+        outlook_summary: 'Custom workout added from the Workout Library.',
+        ftp: activeFtp,
+        days: [newDayEntry]
+      };
+    }
+
+    const updatedJson = JSON.stringify(updated);
+    weeklyBriefingRef.current = updated;
+    setWeeklyBriefing(updated);
+    safeSetItem('wattson_saved_weekly_briefing', updatedJson);
+    if (currentUserRef.current) {
+      syncToCloud({ weeklyBriefingJson: updatedJson });
+    }
 
     if (!skipSuggestionSync && normalizedTargetDateStr === toLocalDateStr(today)) {
       applyLibrarySuggestionForToday(workout);
@@ -3178,13 +3338,13 @@ const App: React.FC = () => {
         : donePart;
     } else if (todayPlannedItem) {
       const isRest = todayPlannedItem.intensity === 'Rest' || (todayPlannedItem.focus || '').toLowerCase().includes('rest') || (todayPlannedItem.duration_target || 0) <= 0;
-      todayText = isRest ? 'Planned: Rest Day' : `Planned: ${todayPlannedItem.duration_target}m ${todayPlannedItem.focus}`;
+      todayText = isRest ? 'Planned: Rest Day' : `Planned: ${formatDurationDisplay(todayPlannedItem.duration_target)} ${todayPlannedItem.focus}`;
     }
 
     let tomorrowText = "";
     if (tomorrowItem) {
       const isRest = tomorrowItem.intensity === 'Rest' || (tomorrowItem.focus || '').toLowerCase().includes('rest') || (tomorrowItem.duration_target || 0) <= 0;
-      tomorrowText = isRest ? 'Rest' : `${tomorrowItem.duration_target}m ${tomorrowItem.focus}`;
+      tomorrowText = isRest ? 'Rest' : `${formatDurationDisplay(tomorrowItem.duration_target)} ${tomorrowItem.focus}`;
     }
 
     return {
@@ -3276,24 +3436,22 @@ const App: React.FC = () => {
       
       {/* Global Top Bar */}
       <header className="flex-none flex items-center justify-between pb-3 px-5 bg-transparent border-b border-white/[0.05] z-30" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 14px)' }}>
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-white/[0.03] border border-white/[0.08] flex flex-shrink-0 items-center justify-center relative overflow-hidden">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.03] border border-white/[0.08] flex flex-shrink-0 items-center justify-center relative overflow-hidden">
              {isSyncing && <div className="absolute inset-0 bg-emerald-500/20 animate-pulse" />}
-             {activeTab === 'chat' ? <Bot size={15} className="text-emerald-400" /> : <CyclistIcon size={16} className="text-emerald-400" />}
+             {activeTab === 'chat' ? <Bot size={20} className="text-emerald-400" /> : <CyclistIcon size={21} className="text-emerald-400" />}
           </div>
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-bold text-white tracking-tight leading-none">
               wa<span className="text-emerald-400">TT</span>son
             </h2>
-            {isSyncing ? (
-              <RotateCcw size={10} className="animate-spin text-emerald-400" />
-            ) : (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
+            {isSyncing && (
+              <RotateCcw size={12} className="animate-spin text-emerald-400" />
             )}
           </div>
         </div>
         
-        <div className="flex justify-end gap-1.5 items-center">
+        <div className="flex justify-end gap-2 items-center">
           {activeTab === 'chat' && (
             <button 
               onClick={() => { 
@@ -3320,7 +3478,7 @@ const App: React.FC = () => {
                   setTimeout(() => setConfirmClear(false), 3000);
                 }
               }}
-              className={`px-2.5 py-1.5 rounded-lg border text-[9px] font-semibold uppercase tracking-wider transition-all active:scale-95 ${
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-[10px] font-semibold uppercase tracking-wider transition-all active:scale-95 cursor-pointer ${
                 confirmClear 
                 ? 'bg-rose-500/20 border-rose-500/40 text-rose-300' 
                 : 'bg-white/[0.02] border-white/[0.08] text-slate-400 hover:text-rose-300 hover:border-rose-500/30'
@@ -3338,39 +3496,42 @@ const App: React.FC = () => {
                   setActiveTab('settings');
                   setSettingsView('workout_library');
                 }}
-                className="w-7 h-7 rounded-lg bg-white/[0.02] hover:bg-white/[0.06] border border-white/[0.08] flex items-center justify-center text-slate-400 hover:text-white active:scale-95 transition-all"
+                className="w-11 h-11 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition-all cursor-pointer"
                 title="Workout Library"
+                aria-label="Workout Library"
               >
-                <BookOpen size={13} />
+                <BookOpen size={17} />
               </button>
               <button 
                 onClick={() => { setSuggestion(null); loadData(creds!); }}
                 disabled={isSyncing}
-                className="w-7 h-7 rounded-lg bg-white/[0.02] hover:bg-white/[0.06] border border-white/[0.08] flex items-center justify-center text-slate-400 hover:text-emerald-400 active:scale-95 transition-all"
+                className="w-11 h-11 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center text-slate-300 hover:text-emerald-400 active:scale-95 transition-all cursor-pointer"
                 title="Refresh Intervals Data"
+                aria-label="Refresh Intervals Data"
               >
-                <RefreshCw size={13} className={isSyncing ? 'animate-spin text-emerald-400' : ''} />
+                <RefreshCw size={17} className={isSyncing ? 'animate-spin text-emerald-400' : ''} />
               </button>
               <button 
                 onClick={() => {
                   setActiveTab('settings');
                   setSettingsView('main');
                 }}
-                className="h-7 px-2 rounded-lg bg-white/[0.02] hover:bg-white/[0.06] border border-white/[0.08] flex items-center gap-1.5 text-slate-400 hover:text-white active:scale-95 transition-all"
+                className="h-11 min-w-[44px] px-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center gap-2 text-slate-300 hover:text-white active:scale-95 transition-all cursor-pointer"
                 title={currentUser ? `Cloud Sync: ${currentUser.displayName || currentUser.email}` : "Cloud Profile (Sign In)"}
+                aria-label="Profile & Cloud Sync"
               >
                 {currentUser?.photoURL ? (
                   <img 
                     src={currentUser.photoURL} 
                     alt="User" 
-                    className="w-3.5 h-3.5 rounded-full object-cover border border-emerald-400/40"
+                    className="w-5 h-5 rounded-full object-cover border border-emerald-400/40"
                     referrerPolicy="no-referrer"
                   />
                 ) : (
-                  <Cloud size={12} className={currentUser ? "text-emerald-400" : "text-slate-400"} />
+                  <Cloud size={17} className={currentUser ? "text-emerald-400" : "text-slate-300"} />
                 )}
                 {currentUser && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 )}
               </button>
             </>
@@ -3568,8 +3729,8 @@ const App: React.FC = () => {
                         setSelectedSuggestedDay(day);
                         setSelectedSuggestedDate(nextRideFromPlan.date);
                       }}
-                      onRemove={() => handleRemoveWorkout(nextRideFromPlan.date)}
-                      onReplace={() => handleReplaceWorkout(nextRideFromPlan.date)}
+                      onRemove={(day) => handleRemoveWorkout(nextRideFromPlan.date, day)}
+                      onReplace={(day) => handleReplaceWorkout(day, nextRideFromPlan.date)}
                       isToday={isTodayRide}
                     />
                   );
@@ -3741,8 +3902,8 @@ const App: React.FC = () => {
                               date={item.date} 
                               intervalsSyncStatus={syncStatus} 
                               onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} 
-                              onRemove={() => handleRemoveWorkout(item.date)}
-                              onReplace={() => handleReplaceWorkout(item.date)}
+                              onRemove={(day) => handleRemoveWorkout(item.date, day)}
+                              onReplace={(day) => handleReplaceWorkout(day, item.date)}
                               isToday={false} 
                             />
                           );
@@ -3771,8 +3932,8 @@ const App: React.FC = () => {
                               date={item.date} 
                               intervalsSyncStatus={syncStatus} 
                               onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} 
-                              onRemove={() => handleRemoveWorkout(item.date)}
-                              onReplace={() => handleReplaceWorkout(item.date)}
+                              onRemove={(day) => handleRemoveWorkout(item.date, day)}
+                              onReplace={(day) => handleReplaceWorkout(day, item.date)}
                               isToday={false} 
                             />
                           );
@@ -3815,8 +3976,8 @@ const App: React.FC = () => {
                               date={item.date}
                               intervalsSyncStatus={syncStatus}
                               onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }} 
-                              onRemove={() => handleRemoveWorkout(item.date)}
-                              onReplace={() => handleReplaceWorkout(item.date)}
+                              onRemove={(day) => handleRemoveWorkout(item.date, day)}
+                              onReplace={(day) => handleReplaceWorkout(day, item.date)}
                               isToday={true} 
                             />
                           );
@@ -3955,6 +4116,7 @@ const App: React.FC = () => {
             getChatStorageKey={getChatStorageKey}
             getChatClearedKey={getChatClearedKey}
             isActive={activeTab === 'chat'}
+            isKeyboardOpen={isKeyboardOpen}
           />
         </div>
 
@@ -3976,7 +4138,8 @@ const App: React.FC = () => {
                      settingsView === "ftp" ? "Engine Benchmark" : 
                      settingsView === "goal" ? "Goal & Ambition" : 
                      settingsView === "training_method" ? "Training Setup" : 
-                     settingsView === "workout_library" ? "Workout Library" : ""}
+                     settingsView === "workout_library" ? "Workout Library" :
+                     settingsView === "versions" ? "App Versions" : ""}
                   </h2>
                 </div>
               )}
@@ -4128,6 +4291,38 @@ const App: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Section 3: App & Release History */}
+                    <div className="space-y-1.5">
+                      <div className="px-1 flex items-center justify-between">
+                        <span className="text-[9.5px] font-bold text-slate-400 uppercase tracking-wider">
+                          App & Updates
+                        </span>
+                      </div>
+
+                      <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
+                        <button
+                          onClick={() => setSettingsView("versions")}
+                          className="w-full min-h-[56px] p-3.5 flex items-center justify-between group hover:bg-white/[0.03] transition-colors text-left cursor-pointer active:bg-white/[0.05]"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
+                              <History size={16} />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white tracking-tight">Versions</p>
+                              <p className="text-[10.5px] text-slate-400 font-medium truncate">Changelog & release history</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 ml-3">
+                            <span className="font-mono font-bold text-xs text-emerald-400 tabular-nums">
+                              v{APP_VERSION}
+                            </span>
+                            <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
                     {/* Connection & Footer Card */}
                     <div className="mt-1 p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] flex items-center justify-between">
                       <div className="flex items-center gap-2.5">
@@ -4149,7 +4344,7 @@ const App: React.FC = () => {
 
                     <div className="flex items-center justify-between px-2 pt-0.5 text-[9.5px] text-slate-500 font-mono">
                       <span>waTTson AI Coach</span>
-                      <span>v1.0.0</span>
+                      <span className="tabular-nums">v{APP_VERSION}</span>
                     </div>
                   </div>
                 )}
@@ -4439,12 +4634,24 @@ const App: React.FC = () => {
                           : ['strength', 'running', 'swimming', 'mobility'];
                     const prunedSupp = supplementaryDisciplines.filter(d => nextAllowed.includes(d));
                     setTrainingMode(mode);
+                    trainingModeRef.current = mode;
                     localStorage.setItem("wattson_training_mode", mode);
                     setSupplementaryDisciplines(prunedSupp);
+                    supplementaryDisciplinesRef.current = prunedSupp;
                     safeSetItem("wattson_supplementary_disciplines", JSON.stringify(prunedSupp));
+
+                    const cleanedCtx = scrubDisallowedDirectives(planContextRef.current, mode, prunedSupp);
+                    if (cleanedCtx !== planContextRef.current) {
+                      planContextRef.current = cleanedCtx;
+                      setPlanContext(cleanedCtx);
+                      if (cleanedCtx) safeSetItem('wattson_plan_context', cleanedCtx);
+                      else localStorage.removeItem('wattson_plan_context');
+                    }
+                    localStorage.removeItem('wattson_daily_cache');
+                    setSuggestion(null);
                     setGeneratedWeeks([]);
                     setWeeklyBriefing(null);
-                    fetchWeeklyBriefingData(undefined, true, undefined, mode, 1);
+                    fetchWeeklyBriefingData(cleanedCtx || undefined, true, undefined, mode, 1);
                   };
 
                   const handleToggleSupplementary = (disc: SupplementaryDiscipline) => {
@@ -4453,7 +4660,51 @@ const App: React.FC = () => {
                       ? supplementaryDisciplines.filter(d => d !== disc)
                       : [...supplementaryDisciplines, disc];
                     setSupplementaryDisciplines(next);
+                    supplementaryDisciplinesRef.current = next;
                     safeSetItem("wattson_supplementary_disciplines", JSON.stringify(next));
+
+                    localStorage.removeItem('wattson_daily_cache');
+                    pruneStaleAiCaches();
+
+                    let nextCtx = planContextRef.current;
+                    let nextBriefingStr: string | undefined;
+
+                    if (exists) {
+                      nextCtx = stripDirectivesForDisabledDiscipline(planContextRef.current, disc);
+                      if (nextCtx !== planContextRef.current) {
+                        planContextRef.current = nextCtx;
+                        setPlanContext(nextCtx);
+                        if (nextCtx) safeSetItem('wattson_plan_context', nextCtx);
+                        else localStorage.removeItem('wattson_plan_context');
+                      }
+
+                      if (weeklyBriefingRef.current) {
+                        const scrubbed = harmonizeBriefingWithAvailability(
+                          normalizeBriefingDays(weeklyBriefingRef.current, nextCtx, trainingMode, next),
+                          nextCtx,
+                          ftp || 250
+                        );
+                        weeklyBriefingRef.current = scrubbed;
+                        setWeeklyBriefing(scrubbed);
+                        nextBriefingStr = JSON.stringify(scrubbed);
+                        safeSetItem('wattson_saved_weekly_briefing', nextBriefingStr);
+                      }
+
+                      if (suggestion) {
+                        const primaryFocusType = detectWorkoutFocusType(suggestion.primary?.title);
+                        if (primaryFocusType && !isFocusTypeAllowedBySettings(primaryFocusType, trainingMode, next)) {
+                          setSuggestion(null);
+                        }
+                      }
+                    }
+
+                    if (currentUserRef.current) {
+                      syncToCloud({
+                        supplementaryDisciplines: next,
+                        ...(exists ? { planContext: nextCtx || '' } : {}),
+                        ...(nextBriefingStr ? { weeklyBriefingJson: nextBriefingStr } : {})
+                      });
+                    }
                   };
 
                   return (
@@ -4598,17 +4849,104 @@ const App: React.FC = () => {
                 })()}
 
                 {settingsView === "workout_library" && (
-                  <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading workout library...</div>}>
-                    <WorkoutLibrary
-                      ftp={ftp || 250}
-                      creds={creds!}
-                      hasRideToday={hasRideToday}
-                      onApplyAsSuggestion={handleApplyLibraryWorkout}
-                      onClose={() => setSettingsView("main")}
-                      onWorkoutUploaded={upsertIntervalsPlannedEvent}
-                      onAddToWeeklyPlan={addLibraryWorkoutToWeeklyPlan}
-                    />
-                  </Suspense>
+                  <WorkoutLibrary
+                    ftp={ftp || 250}
+                    creds={creds!}
+                    hasRideToday={hasRideToday}
+                    allowedSports={allowedLibrarySports}
+                    onApplyAsSuggestion={handleApplyLibraryWorkout}
+                    onClose={() => setSettingsView("main")}
+                    onWorkoutUploaded={upsertIntervalsPlannedEvent}
+                    onAddToWeeklyPlan={addLibraryWorkoutToWeeklyPlan}
+                  />
+                )}
+
+                {settingsView === "versions" && (
+                  <div className="space-y-4 animate-in fade-in duration-200 pb-4">
+                    {/* Installed Version Header */}
+                    <div className="bg-white/[0.02] border border-white/[0.08] rounded-2xl p-4 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400 tabular-nums">
+                          <span>Current Version</span>
+                          <span className="text-slate-600">·</span>
+                          <span className="text-slate-400">{LATEST_RELEASE.date}</span>
+                        </div>
+                        <p className="text-lg font-extrabold text-white tracking-tight font-mono tabular-nums mt-0.5">
+                          v{APP_VERSION}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => setShowChangelog(true)}
+                        className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] font-bold text-slate-200 flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shrink-0"
+                      >
+                        <Sparkles size={13} className="text-emerald-400" />
+                        <span>What&apos;s New</span>
+                      </button>
+                    </div>
+
+                    {/* Full Release Timeline */}
+                    <div className="space-y-3">
+                      {APP_RELEASES.map((release, idx) => {
+                        const isLatest = idx === 0;
+                        return (
+                          <div
+                            key={release.version}
+                            className={`rounded-2xl border p-4 space-y-3 ${
+                              isLatest
+                                ? 'bg-emerald-500/[0.03] border-emerald-500/20'
+                                : 'bg-white/[0.02] border-white/[0.07]'
+                            }`}
+                          >
+                            <div className="flex items-baseline justify-between gap-2 border-b border-white/[0.06] pb-2.5">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-sm font-extrabold text-white font-mono tabular-nums">
+                                    v{release.version}
+                                  </span>
+                                  {isLatest && (
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                                      Latest
+                                    </span>
+                                  )}
+                                </div>
+                                <h3 className="text-xs font-bold text-slate-200 mt-0.5">
+                                  {release.title}
+                                </h3>
+                              </div>
+                              <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider shrink-0 tabular-nums">
+                                {release.date}
+                              </span>
+                            </div>
+
+                            <p className="text-[11px] text-slate-400 leading-relaxed">
+                              {release.summary}
+                            </p>
+
+                            <ul className="divide-y divide-white/[0.05]">
+                              {release.changes.map((item, cIdx) => (
+                                <li key={cIdx} className="py-2 first:pt-0 last:pb-0 flex items-start gap-2.5">
+                                  <span
+                                    className={`text-[10px] font-bold uppercase tracking-wider w-14 shrink-0 pt-0.5 ${
+                                      item.type === 'New'
+                                        ? 'text-emerald-400'
+                                        : item.type === 'Improved'
+                                        ? 'text-sky-400'
+                                        : 'text-amber-400'
+                                    }`}
+                                  >
+                                    {item.type}
+                                  </span>
+                                  <span className="text-[11px] text-slate-300 leading-relaxed flex-1">
+                                    {item.text}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
         </div>
@@ -5328,30 +5666,108 @@ const App: React.FC = () => {
 
       {/* Plan & Change Modal */}
       {showRequestChangeModal && (
-        <Suspense fallback={null}>
-          <PlanAndChangeModal
-            isOpen={showRequestChangeModal}
-            onClose={() => setShowRequestChangeModal(false)}
-            weeklyBriefing={weeklyBriefing}
-            activities={activities}
-            suggestion={suggestion}
-            onApplyPlan={(directiveText, updatedDays) => {
-              handleApplyScheduleChange(directiveText, updatedDays);
-            }}
-            planContext={planContext}
-            onUpdatePlanContext={(newContext) => {
-              setPlanContext(newContext);
-              if (newContext) {
-                safeSetItem('wattson_plan_context', newContext);
-              } else {
-                localStorage.removeItem('wattson_plan_context');
-              }
-            }}
-            userGoal={userGoal}
-            hasRideToday={hasRideToday}
-          />
-        </Suspense>
+        <PlanAndChangeModal
+          isOpen={showRequestChangeModal}
+          onClose={() => setShowRequestChangeModal(false)}
+          weeklyBriefing={weeklyBriefing}
+          activities={activities}
+          suggestion={suggestion}
+          onApplyPlan={(directiveText, updatedDays) => {
+            handleApplyScheduleChange(directiveText, updatedDays);
+          }}
+          planContext={planContext}
+          onUpdatePlanContext={(newContext) => {
+            setPlanContext(newContext);
+            if (newContext) {
+              safeSetItem('wattson_plan_context', newContext);
+            } else {
+              localStorage.removeItem('wattson_plan_context');
+            }
+          }}
+          userGoal={userGoal}
+          hasRideToday={hasRideToday}
+          trainingMode={trainingMode}
+        />
       )}
+
+      {/* Workout Library Popup Modal for Replacing a Planned Workout */}
+      {replaceTarget && (() => {
+        const dateStr = toLocalDateStr(replaceTarget.date);
+        const dateLabel = replaceTarget.date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+        const isSecond = Boolean(replaceTarget.day.isAdditionalSession);
+
+        return (
+          <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200" onClick={() => setReplaceTarget(null)}>
+            <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md h-[88dvh] sm:h-auto sm:max-h-[85dvh] rounded-t-2xl sm:rounded-2xl p-5 shadow-2xl flex flex-col overflow-hidden space-y-3.5" onClick={e => e.stopPropagation()}>
+              <div className="flex items-center justify-between border-b border-white/[0.06] pb-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <BookOpen size={14} className="text-blue-400 shrink-0" />
+                    <h3 className="text-xs font-bold text-white uppercase tracking-wider">Workout Library</h3>
+                    <span className="px-2 py-0.5 rounded-md text-[9px] font-mono font-semibold bg-white/[0.06] text-slate-300 border border-white/[0.08]">
+                      {dateLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate mt-1">
+                    Replacing: {replaceTarget.day.focus || 'Rest Day'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplaceTarget(null)}
+                  className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto custom-scrollbar pr-0.5 min-h-0">
+                <WorkoutLibrary
+                  ftp={ftp || 250}
+                  creds={creds!}
+                  hasRideToday={hasRideToday}
+                  allowedSports={allowedLibrarySports}
+                  replaceContext={{
+                    dateStr,
+                    dateLabel,
+                    currentFocus: replaceTarget.day.focus || 'Rest Day',
+                    isAdditionalSession: isSecond
+                  }}
+                  onSelectForReplace={(workout) => {
+                    addLibraryWorkoutToWeeklyPlan(workout, dateStr, false, isSecond);
+                    setReplaceTarget(null);
+                  }}
+                  onApplyAsSuggestion={handleApplyLibraryWorkout}
+                  onClose={() => setReplaceTarget(null)}
+                  onWorkoutUploaded={upsertIntervalsPlannedEvent}
+                  onAddToWeeklyPlan={addLibraryWorkoutToWeeklyPlan}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-2 border-t border-white/[0.06] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleRemoveWorkout(replaceTarget.date, replaceTarget.day);
+                    setReplaceTarget(null);
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-white/[0.03] hover:bg-red-500/10 border border-white/[0.08] hover:border-red-500/30 text-[10.5px] font-bold uppercase tracking-wider text-slate-300 hover:text-red-300 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Coffee size={13} />
+                  <span>{isSecond ? 'Remove 2nd Session' : 'Make Rest Day'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReplaceTarget(null)}
+                  className="px-4 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[10.5px] font-bold uppercase tracking-wider text-slate-300 hover:text-white transition-all cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {reasoningPopup && (
         <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setReasoningPopup(null)}>
@@ -5370,41 +5786,6 @@ const App: React.FC = () => {
               className="w-full py-2 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] rounded-xl text-[10px] font-bold uppercase tracking-wider text-slate-300 hover:text-white transition-colors cursor-pointer"
             >
               Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showReleaseNotes && (
-        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setShowReleaseNotes(false)}>
-          <div className="bg-[#0c0e15] border border-white/10 w-full max-w-sm rounded-2xl p-5 shadow-2xl animate-in zoom-in-95 duration-200 space-y-3.5" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
-              <div className="flex items-baseline gap-2">
-                <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                  waTTson <span className="text-emerald-400 font-normal text-xs">v{APP_VERSION}</span>
-                </h3>
-              </div>
-              <button onClick={() => setShowReleaseNotes(false)} className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/5 transition-colors cursor-pointer">
-                <X size={14} />
-              </button>
-            </div>
-            
-            <div className="space-y-3">
-              <div className="bg-white/[0.02] p-3 rounded-xl border border-white/[0.06]">
-                <h4 className="text-[10px] font-bold text-white uppercase tracking-wider mb-1">Athlete Profile Engine</h4>
-                <p className="text-slate-400 text-xs leading-relaxed">waTTson analyzes your complete training history to build your individual rider DNA. Access via Profile tab.</p>
-              </div>
-              <div className="bg-white/[0.02] p-3 rounded-xl border border-white/[0.06]">
-                <h4 className="text-[10px] font-bold text-white uppercase tracking-wider mb-1">Weekly Planning</h4>
-                <p className="text-slate-400 text-xs leading-relaxed">Explore your adaptive training schedule, dive into target interval steps, and sync sessions directly to your calendar.</p>
-              </div>
-            </div>
-
-            <button 
-              onClick={() => setShowReleaseNotes(false)} 
-              className="w-full py-2.5 bg-white hover:bg-slate-200 text-slate-950 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
-            >
-              Close
             </button>
           </div>
         </div>
@@ -6006,56 +6387,62 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {showChangelog && (
-        <Suspense fallback={null}>
-          <ChangelogModal 
-            isOpen={showChangelog}
-            onClose={() => setShowChangelog(false)}
-            version={APP_VERSION}
-            changes={APP_CHANGELOG}
-          />
-        </Suspense>
-      )}
+      <ChangelogModal
+        isOpen={showChangelog}
+        onClose={dismissChangelog}
+        version={LATEST_RELEASE.version}
+        date={LATEST_RELEASE.date}
+        title={LATEST_RELEASE.title}
+        summary={LATEST_RELEASE.summary}
+        changes={LATEST_RELEASE.changes}
+        onViewAllVersions={() => {
+          dismissChangelog();
+          setActiveTab('settings');
+          setSettingsView('versions');
+        }}
+      />
       {/* Floating Modern Navigation Dock */}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1">
-        {[
-          { id: 'dashboard', icon: LayoutDashboard, label: 'Overview' },
-          { id: 'rides', icon: trainingMode === 'cycling' ? Bike : ActivityIcon, label: trainingMode === 'cycling' ? 'Rides' : 'Training' },
-          { id: 'chat', icon: MessageSquare, label: 'waTTson' },
-          { id: 'settings', icon: User, label: 'Profile' }
-        ].map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => setActiveTab(item.id as any)}
-              className="relative flex-1 py-1.5 flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all duration-200 active:scale-95 group overflow-hidden"
-            >
-              {isActive && (
-                  <motion.div
-                    layoutId="activeTabPill"
-                    className="absolute inset-0 bg-emerald-500/10 border border-emerald-500/20 rounded-xl"
-                    transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+      {!isKeyboardOpen && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1">
+          {[
+            { id: 'dashboard', icon: LayoutDashboard, label: 'Overview' },
+            { id: 'rides', icon: trainingMode === 'cycling' ? Bike : ActivityIcon, label: trainingMode === 'cycling' ? 'Rides' : 'Training' },
+            { id: 'chat', icon: MessageSquare, label: 'waTTson' },
+            { id: 'settings', icon: User, label: 'Profile' }
+          ].map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id as any)}
+                className="relative flex-1 py-1.5 flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all duration-200 active:scale-95 group overflow-hidden"
+              >
+                {isActive && (
+                    <motion.div
+                      layoutId="activeTabPill"
+                      className="absolute inset-0 bg-emerald-500/10 border border-emerald-500/20 rounded-xl"
+                      transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+                    />
+                  )}
+                  <Icon 
+                    size={15} 
+                    className={`transition-colors duration-200 ${
+                      isActive ? 'text-emerald-400' : 'text-slate-400 group-hover:text-slate-200'
+                    }`} 
                   />
-                )}
-                <Icon 
-                  size={15} 
-                  className={`transition-colors duration-200 ${
-                    isActive ? 'text-emerald-400' : 'text-slate-400 group-hover:text-slate-200'
-                  }`} 
-                />
-                <span 
-                  className={`text-[8.5px] uppercase tracking-wider transition-all duration-200 ${
-                    isActive ? 'text-emerald-400 font-semibold' : 'text-slate-500 group-hover:text-slate-400 font-normal'
-                  }`}
-                >
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <span 
+                    className={`text-[8.5px] uppercase tracking-wider transition-all duration-200 ${
+                      isActive ? 'text-emerald-400 font-semibold' : 'text-slate-500 group-hover:text-slate-400 font-normal'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+      )}
     </div>
   );
 };

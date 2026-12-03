@@ -65,28 +65,90 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
   const touchStartX = useRef(0);
+  const touchStartY = useRef(0);
+  const baseOffsetRef = useRef(0);
+  const latestOffsetRef = useRef(0);
+  const didDragRef = useRef(false);
+  const swipeAxisRef = useRef<'h' | 'v' | null>(null);
+
+  const updateOffset = (val: number) => {
+    latestOffsetRef.current = val;
+    setSwipeOffset(val);
+  };
+
+  const canSwipe = Boolean(onRemove || onReplace);
+  const REVEAL_OFFSET = 108;
+  const PARTIAL_THRESHOLD = 36;
+  const FULL_SWIPE_THRESHOLD = 128;
 
   const handleTouchStart = (e: React.TouchEvent | React.MouseEvent) => {
-    const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
+    if (!canSwipe) return;
+    const isTouch = 'touches' in e;
+    const clientX = isTouch ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
+    const clientY = isTouch ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
     touchStartX.current = clientX;
+    touchStartY.current = clientY;
+    baseOffsetRef.current = latestOffsetRef.current;
+    didDragRef.current = false;
+    swipeAxisRef.current = null;
     setIsSwiping(true);
   };
 
   const handleTouchMove = (e: React.TouchEvent | React.MouseEvent) => {
-    if (!isSwiping) return;
-    const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
-    const diff = clientX - touchStartX.current;
-    setSwipeOffset(Math.max(-140, Math.min(140, diff)));
+    if (!isSwiping || !canSwipe) return;
+    const isTouch = 'touches' in e;
+    const clientX = isTouch ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
+    const clientY = isTouch ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
+    const dx = clientX - touchStartX.current;
+    const dy = clientY - touchStartY.current;
+
+    if (isTouch && swipeAxisRef.current === null) {
+      if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+        swipeAxisRef.current = 'v';
+        setIsSwiping(false);
+        return;
+      }
+      if (Math.abs(dx) > 8) {
+        swipeAxisRef.current = 'h';
+      }
+    }
+    if (swipeAxisRef.current === 'v') return;
+
+    if (Math.abs(dx) > 6) {
+      didDragRef.current = true;
+    }
+
+    const minOffset = onRemove ? -160 : 0;
+    const maxOffset = onReplace ? 160 : 0;
+    const rawNext = baseOffsetRef.current + dx;
+    updateOffset(Math.max(minOffset, Math.min(maxOffset, rawNext)));
   };
 
   const handleTouchEnd = () => {
+    if (!isSwiping) return;
     setIsSwiping(false);
-    if (swipeOffset < -50) {
-      if (onRemove) onRemove(day);
-    } else if (swipeOffset > 50) {
-      if (onReplace) onReplace(day);
+    swipeAxisRef.current = null;
+    const current = latestOffsetRef.current;
+
+    if (current >= FULL_SWIPE_THRESHOLD && onReplace) {
+      updateOffset(0);
+      onReplace(day);
+      return;
     }
-    setSwipeOffset(0);
+    if (current <= -FULL_SWIPE_THRESHOLD && onRemove) {
+      updateOffset(0);
+      onRemove(day);
+      return;
+    }
+    if (current >= PARTIAL_THRESHOLD && onReplace) {
+      updateOffset(REVEAL_OFFSET);
+      return;
+    }
+    if (current <= -PARTIAL_THRESHOLD && onRemove) {
+      updateOffset(-REVEAL_OFFSET);
+      return;
+    }
+    updateOffset(0);
   };
 
   if (!day) return null;
@@ -204,33 +266,77 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
       ? 'text-blue-400/75'
       : 'text-blue-400';
 
+  const isFullReplace = swipeOffset >= FULL_SWIPE_THRESHOLD;
+  const isFullRemove = swipeOffset <= -FULL_SWIPE_THRESHOLD;
+
   return (
     <div className="relative overflow-hidden rounded-2xl select-none my-1">
-      {/* Background Indicator Layer */}
-      <div className={`absolute inset-0 flex items-center justify-between px-5 z-0 rounded-2xl transition-colors ${
-        swipeOffset > 15 ? 'bg-blue-600/30 border border-blue-500/40' : swipeOffset < -15 ? 'bg-red-600/30 border border-red-500/40' : 'bg-[#080b11]'
-      }`}>
-        <div className={`flex items-center gap-2 text-blue-300 text-xs font-bold transition-all ${swipeOffset > 25 ? 'opacity-100 scale-100' : 'opacity-0 scale-90'}`}>
-          <RefreshCw size={16} />
-          <span>Replace Workout</span>
+      {/* Background Selectable Action Layer */}
+      {canSwipe && (
+        <div className={`absolute inset-0 flex items-center justify-between z-0 rounded-2xl transition-colors ${
+          swipeOffset > 15
+            ? (isFullReplace ? 'bg-blue-600/45 border border-blue-400/60' : 'bg-blue-600/25 border border-blue-500/35')
+            : swipeOffset < -15
+            ? (isFullRemove ? 'bg-red-600/45 border border-red-400/60' : 'bg-red-600/25 border border-red-500/35')
+            : 'bg-[#080b11]'
+        }`}>
+          {onReplace ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                updateOffset(0);
+                onReplace(day);
+              }}
+              tabIndex={swipeOffset > 20 ? 0 : -1}
+              className={`h-full w-[108px] flex flex-col items-center justify-center gap-1 text-blue-200 hover:text-white hover:bg-blue-500/20 text-[11px] font-bold transition-all cursor-pointer ${
+                swipeOffset > 20 ? 'opacity-100 scale-100 pointer-events-auto' : 'opacity-0 scale-90 pointer-events-none'
+              }`}
+            >
+              <RefreshCw size={15} className={isFullReplace ? 'animate-spin' : ''} />
+              <span>{isFullReplace ? 'Release' : 'Replace'}</span>
+            </button>
+          ) : <div />}
+
+          {onRemove ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                updateOffset(0);
+                onRemove(day);
+              }}
+              tabIndex={swipeOffset < -20 ? 0 : -1}
+              className={`h-full w-[108px] flex flex-col items-center justify-center gap-1 text-red-200 hover:text-white hover:bg-red-500/20 text-[11px] font-bold transition-all cursor-pointer ${
+                swipeOffset < -20 ? 'opacity-100 scale-100 pointer-events-auto' : 'opacity-0 scale-90 pointer-events-none'
+              }`}
+            >
+              <Trash2 size={15} />
+              <span>{isFullRemove ? 'Release' : 'Remove'}</span>
+            </button>
+          ) : <div />}
         </div>
-        <div className={`flex items-center gap-2 text-red-300 text-xs font-bold transition-all ${swipeOffset < -25 ? 'opacity-100 scale-100' : 'opacity-0 scale-90'}`}>
-          <span>Remove / Rest</span>
-          <Trash2 size={16} />
-        </div>
-      </div>
+      )}
 
       {/* Foreground Card */}
       <div 
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         onMouseDown={handleTouchStart}
         onMouseMove={handleTouchMove}
         onMouseUp={handleTouchEnd}
-        onMouseLeave={() => { if (isSwiping) { setIsSwiping(false); setSwipeOffset(0); } }}
+        onMouseLeave={() => { if (isSwiping) handleTouchEnd(); }}
         onClick={() => {
-          if (Math.abs(swipeOffset) > 5) return;
+          if (didDragRef.current) {
+            didDragRef.current = false;
+            return;
+          }
+          if (Math.abs(swipeOffset) > 10) {
+            updateOffset(0);
+            return;
+          }
           onClick(day);
         }}
         style={{ transform: `translateX(${swipeOffset}px)`, transition: isSwiping ? 'none' : 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}

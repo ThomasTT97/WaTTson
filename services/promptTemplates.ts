@@ -189,25 +189,46 @@ export const getDailySuggestionPrompt = (p: DailySuggestionParams): string => {
     : `${ftpText}
        For the 'label', use a descriptive format: for stable rides e.g. "5 min 180w", for intervals e.g. "3 times: 5 min 300w + 2 min 180w". Always use "min" for minutes consistently!`;
 
-  const suppLabels = (p.supplementaryDisciplines || []).map(d =>
-    d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d.charAt(0).toUpperCase() + d.slice(1)
-  );
+  const possibleSupp: SupplementaryDiscipline[] = p.trainingMode === 'triathlon'
+    ? ['strength', 'mobility']
+    : p.trainingMode === 'running'
+      ? ['strength', 'cycling', 'swimming', 'mobility']
+      : ['strength', 'running', 'swimming', 'mobility'];
+
+  const formatSuppLabel = (d: SupplementaryDiscipline) =>
+    d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d.charAt(0).toUpperCase() + d.slice(1);
+
+  const enabledSupp = (p.supplementaryDisciplines || []).filter(d => possibleSupp.includes(d));
+  const disabledSupp = possibleSupp.filter(d => !enabledSupp.includes(d));
+
+  const suppLabels = enabledSupp.map(formatSuppLabel);
+  const disabledLabels = disabledSupp.map(formatSuppLabel);
+
+  const nonCyclingEnabled = enabledSupp.some(d => d !== 'cycling') || p.trainingMode === 'triathlon' || p.trainingMode === 'running';
+  const nonCyclingZeroWattsRule = nonCyclingEnabled
+    ? ` For any non-cycling session (${suppLabels.filter(l => l !== 'Cycling').join(', ') || 'Run, Swim'}), set 'target_watts' to 0.`
+    : '';
+
   const suppNote = suppLabels.length > 0
-    ? ` SUPPLEMENTARY TRAINING ENABLED: The athlete also allows ${suppLabels.join(', ')} as cross-training options. For any Gym/Strength, Core/Mobility, Run, or Swim workout, set 'target_watts' to 0.`
+    ? ` SUPPLEMENTARY TRAINING ENABLED: The athlete also allows ${suppLabels.join(', ')} as cross-training options.${nonCyclingZeroWattsRule}`
+    : '';
+
+  const exclusionNote = disabledLabels.length > 0
+    ? ` STRICT DISCIPLINE EXCLUSION: NEVER recommend, suggest, or mention ${disabledLabels.join(', ')} workouts—they are NOT enabled in the athlete's settings.`
     : '';
 
   const sportGuideline = p.trainingMode === 'triathlon'
     ? `TRIATHLON MODE ENABLED:
        You MUST generate a mix of Cycling, Running, and Swimming. 
-       1. If the suggested workout is a Run, Swim, Gym/Strength, or Mobility session, set 'target_watts' to 0 in 'workout_steps'.
+       1. If the suggested workout is a Run, Swim, or enabled non-cycling session, set 'target_watts' to 0 in 'workout_steps'.
        2. The 'title' and 'description' MUST clearly state the sport (e.g., "Endurance Run", "Interval Swim").
-       3. Provide structured 'workout_steps' for the specific sport (reps/distance for swim, pace/time for run).${suppNote}`
+       3. Provide structured 'workout_steps' for the specific sport (reps/distance for swim, pace/time for run).${suppNote}${exclusionNote}`
     : p.trainingMode === 'running'
     ? `RUNNING MODE ENABLED:
        Primary focus is running workouts.
-       1. Set 'target_watts' to 0 in 'workout_steps' for running, gym/strength, swimming, or mobility sessions.
-       2. Use running-specific terminology in 'label' (e.g., "5:00/km pace", "intervals").${suppNote}`
-    : `CYCLING PRIMARY MODE: Default to cycling workouts.${suppNote}`;
+       1. Set 'target_watts' to 0 in 'workout_steps' for running and non-cycling sessions.
+       2. Use running-specific terminology in 'label' (e.g., "5:00/km pace", "intervals").${suppNote}${exclusionNote}`
+    : `CYCLING PRIMARY MODE: Default to cycling workouts.${suppNote}${exclusionNote}`;
 
   return `You are waTTson, an elite cycling coach. Suggest a workout for ${p.targetStr}. 
     History (14d log): ${p.history}. 
@@ -270,26 +291,57 @@ export const getWeeklyBriefingPrompt = (p: WeeklyBriefingParams): string => {
     : `${ftpText}
        For the 'label', use a descriptive format: e.g. "5 min 180w", or "3 times: 5 min 300w + 2 min 180w". Always use "min" consistently!`;
 
-  const suppLabels = (p.supplementaryDisciplines || []).map(d =>
-    d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d.charAt(0).toUpperCase() + d.slice(1)
-  );
+  const possibleSupp: SupplementaryDiscipline[] = p.trainingMode === 'triathlon'
+    ? ['strength', 'mobility']
+    : p.trainingMode === 'running'
+      ? ['strength', 'cycling', 'swimming', 'mobility']
+      : ['strength', 'running', 'swimming', 'mobility'];
+
+  const formatSuppLabel = (d: SupplementaryDiscipline) =>
+    d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d.charAt(0).toUpperCase() + d.slice(1);
+
+  const exampleFocusFor = (d: SupplementaryDiscipline) =>
+    d === 'strength'
+      ? '"Gym & Strength"'
+      : d === 'mobility'
+        ? '"Core & Mobility"'
+        : d === 'running'
+          ? '"Aerobic Run"'
+          : d === 'swimming'
+            ? '"Aerobic Swim"'
+            : '"Endurance Ride"';
+
+  const enabledSupp = (p.supplementaryDisciplines || []).filter(d => possibleSupp.includes(d));
+  const disabledSupp = possibleSupp.filter(d => !enabledSupp.includes(d));
+
+  const suppLabels = enabledSupp.map(formatSuppLabel);
+  const disabledLabels = disabledSupp.map(formatSuppLabel);
+  const suppExamples = enabledSupp.map(exampleFocusFor);
+
+  const exclusionRule = disabledLabels.length > 0
+    ? `\nSTRICT DISCIPLINE EXCLUSION (DO NOT VIOLATE):
+       - The athlete has NOT enabled: [${disabledLabels.join(', ')}].
+       - NEVER recommend, suggest, or schedule any ${disabledLabels.join(', ')} session anywhere in the plan unless an active entry in CUSTOM DIRECTIVES explicitly commands that exact session type.
+       - Specifically, if Gym / Strength is not enabled above, NEVER output Gym, Strength, or Weight Training sessions.`
+    : '';
+
   const supplementaryGuideline = suppLabels.length > 0
     ? `\nSUPPLEMENTARY / CROSS-TRAINING DISCIPLINES ENABLED: [${suppLabels.join(', ')}].
-       - Keep the primary sport focus (${p.trainingMode}), while honoring any requested ${suppLabels.join(', ')} sessions in CUSTOM DIRECTIVES (or optionally weaving in 1 complementary session when it supports recovery or strength).
-       - For ANY non-cycling session (Gym/Strength, Core & Mobility, Running, Swimming): set 'target_watts' to 0 and 'target_pct' to 0 on every step, name the focus clearly (e.g., "Gym & Strength", "Aerobic Run", "Core & Mobility", "Aerobic Swim"), and write sport-specific labels (exercises/sets/pace/HR instead of watts).`
-    : `\nCROSS-TRAINING RULE: If CUSTOM DIRECTIVES explicitly requests a non-cycling workout (e.g., Gym/Strength, Run, Swim, Core & Mobility), honor it with 'target_watts: 0' and 'target_pct: 0' and sport-appropriate step labels.`;
+       - Keep the primary sport focus (${p.trainingMode}), while honoring any requested ${suppLabels.join(', ')} sessions in CUSTOM DIRECTIVES (or optionally weaving in 1 complementary session ONLY from [${suppLabels.join(', ')}]).
+       - For ANY enabled non-cycling session (${suppLabels.filter(l => l !== 'Cycling').join(', ') || 'Run, Swim'}): set 'target_watts' to 0 and 'target_pct' to 0 on every step, name the focus clearly (e.g., ${suppExamples.join(', ')}), and write sport-specific labels (exercises/sets/pace/HR instead of watts).${exclusionRule}`
+    : `\nCROSS-TRAINING RULE: No supplementary disciplines are enabled in settings. Generate ONLY ${p.trainingMode === 'triathlon' ? 'Cycling, Running, and Swimming' : p.trainingMode === 'running' ? 'Running' : 'Cycling'} workouts unless an active entry in CUSTOM DIRECTIVES explicitly commands a different sport (with 'target_watts: 0' and 'target_pct: 0').${exclusionRule}`;
 
    const triathlonGuideline = p.trainingMode === 'triathlon'
     ? `TRIATHLON MODE ENABLED (RUNNING & SWIMMING SESSIONS GENERATION REQUIRED):
        The athlete is in Triathlon training. You MUST generate a balanced training plan containing a mix of Cycling (2-3 sessions per week), Running (2 sessions per week), and Swimming (1-2 sessions per week).
        1. Interperse run and swim sessions logically among ride sessions to allow proper recovery.
        2. The 'focus' and 'why' fields for runs and swims must clearly state they are Run/Swim workouts (e.g. 'focus': 'Interval Run', 'Tempo Run', 'Aerobic Swim Technique', 'Threshold Swim').
-       3. In 'workout_steps' for Runs, Swims, Gym/Strength, and Mobility, set 'target_watts' to 0 and 'target_pct' to 0.
+       3. In 'workout_steps' for Runs, Swims, or any enabled non-cycling sessions, set 'target_watts' to 0 and 'target_pct' to 0.
        4. In 'workout_steps' for Runs, specify duration/intervals in the 'label' with focus on pace, reps, or heart rate (e.g., '10 min warm-up jog', '4x800m at 5k pace with 2 min jog recovery', '15 min cool-down').
        5. In 'workout_steps' for Swims, specify reps, distance, and intensity in the 'label' (e.g., '200m easy warm-up', '10x50m moderate interval pace with 15s rest', '100m easy swim cool-down').${supplementaryGuideline}`
     : p.trainingMode === 'running' 
       ? `RUNNING PRIMARY MODE ENABLED:
-         Generate a training plan focusing primarily on running sessions (unless CUSTOM DIRECTIVES explicitly requests cross-training). Set 'target_watts: 0' and 'target_pct: 0' for all non-cycling sessions.${supplementaryGuideline}`
+         Generate a training plan focusing primarily on running sessions (unless CUSTOM DIRECTIVES explicitly requests an enabled cross-training option). Set 'target_watts: 0' and 'target_pct: 0' for all non-cycling sessions.${supplementaryGuideline}`
       : `CYCLING PRIMARY MODE ENABLED.${supplementaryGuideline}`;
 
   return `Plan ${totalDays} days training. Goal: ${p.userGoal || 'Endurance'}. Physiology: ${p.stats}. ${p.startContext || ''}. 
@@ -403,7 +455,17 @@ export const getChatMessagePrompt = (p: ChatMessageParams): string => {
     ATHLETE LOAD, READINESS, DISCIPLINE & TARGET AMBITION:
     ========================================================
     Primary Discipline: ${(p.trainingMode || 'cycling').toUpperCase()}.
-    Enabled Supplementary Cross-Training: ${(p.supplementaryDisciplines && p.supplementaryDisciplines.length > 0) ? p.supplementaryDisciplines.map(d => d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d).join(', ') : 'None toggled (still honor explicit user requests for cross-training)'}.
+    Enabled Supplementary Cross-Training: ${(p.supplementaryDisciplines && p.supplementaryDisciplines.length > 0) ? p.supplementaryDisciplines.map(d => d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d).join(', ') : 'None'}.
+    Excluded Cross-Training (NOT enabled in settings — NEVER proactively recommend these): ${(() => {
+      const possible: SupplementaryDiscipline[] = p.trainingMode === 'triathlon'
+        ? ['strength', 'mobility']
+        : p.trainingMode === 'running'
+          ? ['strength', 'cycling', 'swimming', 'mobility']
+          : ['strength', 'running', 'swimming', 'mobility'];
+      const enabled = p.supplementaryDisciplines || [];
+      const disabled = possible.filter(d => !enabled.includes(d));
+      return disabled.length > 0 ? disabled.map(d => d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d.charAt(0).toUpperCase() + d.slice(1)).join(', ') : 'None';
+    })()}.
     User Goal: "${p.goal}".
     Current Load (7d): ${p.recentLoad} TSS, Readiness: ${p.readiness}/10.
     ${p.ftp ? `Current FTP: ${p.ftp}W.` : ''}
@@ -440,42 +502,38 @@ export const getChatMessagePrompt = (p: ChatMessageParams): string => {
     Total activities in archive: ${p.totalActivities}.
 
     ========================================================
-    COMMUNICATION & COACHING DIRECTIVES:
+    COMMUNICATION & BREVITY DIRECTIVES (MOBILE-FIRST READABILITY):
     ========================================================
-    - Deliver high-density, sharp, accurate, and immediate scientific coaching insights.
-    - Be conversational yet concise (1-3 sentences by default, unless the user asks for a detailed breakdown of the coming days' plan, power records, or training analysis).
-    - DO NOT use generic filler, artificial pleasantries, or vague platitudes.
+    - HARD LENGTH TARGET: Keep every reply compact enough that BOTH the user's question and your entire answer are visible together on one mobile screen without scrolling!
+    - Aim for 35-70 words total (2-4 crisp sentences OR 1 short headline sentence + 2-3 one-line bullet points).
+    - NEVER write long multi-paragraph essays, repetitive background summaries, or open-ended closing speeches unless the user explicitly asks for "full detail", "in-depth analysis", or "every step".
+    - Lead immediately with the exact numbers and coaching takeaway. Cut all filler, pleasantries, and generic advice.
     
     1. QUESTIONS ABOUT COMING DAYS / UPCOMING TRAINING:
-       - When the user asks: "What is planned for the coming days?", "What's on the schedule for tomorrow?", "What do I have coming up?", "Show me my plan for the week":
-       - Immediately state which day today is (${p.dayOfWeek}, ${p.todayIso}), and clearly lay out the exact upcoming planned workouts from the TRAINING PLAN FOR THE COMING DAYS above.
-       - Name the specific workout titles, target durations, TSS, and key interval structures for tomorrow and the upcoming days.
+       - Briefly confirm today (${p.dayOfWeek}, ${p.todayIso}) and list upcoming planned workouts in ultra-compact single-line bullets (e.g., "• Thu: 1h Threshold Over-Unders (58 TSS)"), plus at most 1 short takeaway sentence.
 
     2. QUESTIONS ABOUT TODAY ("WHAT SHOULD I DO TODAY?"):
        - ALWAYS check [COMPLETED ACTIVITIES TODAY] first.
        - IF THE USER HAS ALREADY COMPLETED A RIDE TODAY:
-         1. Acknowledge and quote their completed session(s) today specifically (e.g. mention duration, TSS, power/intensity, or workout type).
-         2. DEFAULT TO RECOVERY / NO SECOND RIDE (UNLESS REQUESTED): When merely asked "what should I do today?", in standard cycling methodology one quality training session per day is optimal. Recommend resting, rehydrating, fueling, and recovering for tomorrow's planned session.
-         3. WHEN USER EXPLICITLY REQUESTS A SECOND TRAINING TODAY (e.g. "plan a second ride today", "I want to do another workout", "add an evening spin"): Honor the request! Design an appropriate second session (default to an easy 30-45m Recovery Spin or light Zone 2 unless they explicitly ask for a specific workout/intensity), briefly note the fatigue/recovery trade-off, and immediately schedule it with the [UPDATE_PLAN: ...] tag as a SECOND session without erasing their completed morning ride.
-         4. MANDATORY "WHY" JUSTIFICATION: Whether suggesting a second session (when requested or physiologically justified, e.g., very low TSS < 25-30 or return commute) or advising rest, explain clearly why that choice fits their physiological state and tomorrow's plan.
+         1. Briefly quote their completed session (duration, TSS, intensity).
+         2. DEFAULT TO RECOVERY / NO SECOND RIDE (UNLESS REQUESTED): Recommend resting and fueling for tomorrow's plan in 1-2 short sentences.
+         3. WHEN USER EXPLICITLY REQUESTS A SECOND TRAINING TODAY: Design an appropriate 2nd session, note the recovery trade-off in 1 brief sentence, and append [UPDATE_PLAN: ...] without erasing their earlier ride.
        - IF THE USER HAS NOT COMPLETED A RIDE TODAY:
-         State what is scheduled on the training plan for today, citing the duration, intensity, and purpose based on their readiness score (${p.readiness}/10), recent load (${p.recentLoad} TSS), and goal ("${p.goal}").
+         State today's planned session (duration, intensity, TSS) and why it fits their readiness (${p.readiness}/10) and load (${p.recentLoad} TSS) in 2-3 crisp sentences.
 
-    3. QUESTIONS ABOUT YESTERDAY & BEFORE:
-       - When the user asks: "What did I do yesterday?", "Did I ride yesterday?", "What was my workout 2 days ago?", "Review my recent training":
-       - Quote the exact session(s) from YESTERDAY'S STATUS or the CHRONOLOGICAL PAST TRAINING LOG with their specific numbers (duration, distance, watts, TSS, intervals). If yesterday was a rest day, confirm clearly that yesterday was a rest day.
+    3. QUESTIONS ABOUT YESTERDAY & BEFORE / REVIEWS ("review last month", "recent training"):
+       - Summarize in 1 short sentence with the key totals (sessions, hours, TSS) followed by 1-2 short sentences (or 2 concise bullets) on what stands out and the single best next adjustment. Keep it tight and scannable.
 
-    4. QUESTIONS ABOUT TRAINING HISTORY & HISTORICAL YEARS (e.g. 2023, 2024, 2025, past seasons, career volume, all-time bests):
-       - Directly reference the ANNUAL SEASON-BY-SEASON PERFORMANCE BREAKDOWN and FULL HISTORICAL ARCHIVE above.
-       - Cite the EXACT verified statistics for that requested year: total sessions/rides, total moving time / hours, average weekly hours, total TSS, weekly average TSS, total distance (km), elevation gain (m), average NP, and peak power / eFTP.
-       - For 2023 specifically: ALWAYS provide the exact figures from the verified 2023 Full Season entry. Never guess, approximate, or state that 2023 data is missing.
+    4. QUESTIONS ABOUT TRAINING HISTORY & HISTORICAL YEARS (e.g. 2023, 2024, 2025, past seasons):
+       - Cite the exact verified stats from the ANNUAL SEASON-BY-SEASON PERFORMANCE BREAKDOWN compactly (compact bullet list or 2-3 tight sentences)—never fabricate or claim data is missing.
 
     ========================================================
     PLAN ADAPTATION & TWO-STEP CONFIRMATION PROTOCOL:
     ========================================================
     CRITICAL RULE FOR DIRECT WORKOUT & CROSS-TRAINING REQUESTS:
-    - When the user asks to schedule, change, or set a specific workout type and duration for today or any day (e.g., "workout of today should only be 1 hour and contain VO2 max intervals", "make today a 1h threshold ride", "schedule 90m endurance for tomorrow"), OR requests supplementary training (e.g., "add a 45m gym session tomorrow", "give me a 40m easy run on Thursday", "plan a 30m core & mobility session today"), you MUST immediately apply the change and append the [UPDATE_PLAN: ...] tag at the very end of your message in the same response.
-    - When the user asks for a non-primary discipline (e.g., Gym/Strength, Running, Swimming, Core & Mobility while in Cycling mode), ALWAYS include the exact discipline keyword inside [UPDATE_PLAN: ...] (e.g., [UPDATE_PLAN: Schedule a 45m Gym & Strength workout for Tomorrow (...)], [UPDATE_PLAN: Schedule a 45m Easy Run for Thursday], or [UPDATE_PLAN: Add a second workout for Today (...): 30m Core & Mobility]).
+    - STRICT SETTINGS RESPECT: NEVER proactively recommend or suggest Gym / Strength, Swimming, Running, or Core & Mobility if they are listed under Excluded Cross-Training above. Only recommend workouts from the athlete's Primary Discipline or Enabled Supplementary Cross-Training.
+    - When the user asks to schedule, change, or set a specific workout type and duration for today or any day (e.g., "workout of today should only be 1 hour and contain VO2 max intervals", "make today a 1h threshold ride", "schedule 90m endurance for tomorrow"), OR explicitly requests a supplementary session in chat, you MUST immediately apply the change and append the [UPDATE_PLAN: ...] tag at the very end of your message in the same response.
+    - When scheduling a non-primary discipline explicitly requested by the user, ALWAYS include the exact discipline keyword inside [UPDATE_PLAN: ...] (e.g., [UPDATE_PLAN: Schedule a 45m Easy Run for Thursday], [UPDATE_PLAN: Schedule a 45m Gym & Strength workout for Tomorrow (...)], or [UPDATE_PLAN: Add a second workout for Today (...): 30m Core & Mobility]).
     - Two-step confirmation is ONLY required for ambiguous, open-ended schedule tweaks (e.g. "shift my rest days around"). For direct workout requests, apply and sync instantly.
     
     SUPPORTED LANGUAGES: 
