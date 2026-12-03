@@ -708,7 +708,7 @@ function parseSingleTextIntoScheduleMap(
 
   const dayTokens = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
-  const durationAtom = `(?:\\d+(?:\\.\\d+)?\\s*(?:h|hrs?|hours?|u|uur)\\s*(?:\\d+\\s*(?:m|mins?|minutes?|min))?|\\d+\\s*(?:m|mins?|minutes?|min)|rest\\s*day|rust\\s*dag|day\\s*off|rest|rust|off)`;
+  const durationAtom = `(?:\\d+(?:\\.\\d+)?\\s*(?:h|hrs?|hours?|u|uur)\\s*(?:\\d{1,2}(?!\\d)\\s*(?:m|mins?|minutes?|min)?)?|\\d+\\s*(?:m|mins?|minutes?|min)|rest\\s*day|rust\\s*dag|day\\s*off|rest|rust|off)`;
 
   // 1. Parse relative "today" / "tomorrow" / "vandaag" / "morgen"
   const relativeSpecs: { pattern: string; offset: number }[] = [
@@ -1134,6 +1134,30 @@ export function normalizeWeekdayToken(dayStr: string | null | undefined): string
 }
 
 /**
+ * Keeps parenthesized duration tags in a workout focus title (e.g. "(2h)", "(45m)", "(1h30)")
+ * aligned with the scheduled duration in minutes, while preserving interval tags like "(4x8m)" or distances like "(1500m)".
+ */
+export function syncFocusTitleDuration(focus: string, targetMins: number): string {
+  if (!focus || !targetMins || targetMins <= 0) return focus;
+  const durationParenRegex = /\(\s*(?:(\d+(?:\.\d+)?)\s*h(?:\s*(\d{1,2})\s*(?:m|min|mins)?)?|(\d+)\s*(?:m|min|mins))\s*\)/gi;
+  let hasDurationTag = false;
+  const nextFocus = focus.replace(durationParenRegex, (match, hVal, extraM, mOnly) => {
+    let parsedMins = 0;
+    if (hVal !== undefined) {
+      parsedMins = Math.round(parseFloat(hVal) * 60) + (extraM ? parseInt(extraM, 10) : 0);
+    } else if (mOnly !== undefined) {
+      parsedMins = parseInt(mOnly, 10);
+      if (parsedMins > 360) return match;
+    }
+    if (parsedMins <= 0) return match;
+    hasDurationTag = true;
+    if (Math.abs(parsedMins - targetMins) <= 1) return match;
+    return `(${formatDuration(targetMins)})`;
+  });
+  return hasDurationTag ? nextFocus : focus;
+}
+
+/**
  * Harmonizes a WeeklyBriefing with the user's active availability schedule.
  * Guarantees 100% synchronization:
  * - Days[0] is strictly Today (calendar date today), Days[1] is Tomorrow, etc.
@@ -1314,6 +1338,7 @@ export function harmonizeBriefingWithAvailability(
           dayEntries.push({
             ...existingDay,
             day: dayName,
+            focus: syncFocusTitleDuration(existingDay.focus, requestedMins),
             duration_target: requestedMins,
             load_target: Math.round((existingDay.load_target || Math.round(oldDur * 0.7)) * (requestedMins / oldDur)),
             workout_steps: scaledSteps,
@@ -1338,7 +1363,13 @@ export function harmonizeBriefingWithAvailability(
     } else {
       // No rule for this day, preserve or provide default 60m ride
       if (existingDay) {
-        dayEntries.push({ ...existingDay, day: dayName });
+        dayEntries.push({
+          ...existingDay,
+          day: dayName,
+          focus: existingDay.duration_target > 0
+            ? syncFocusTitleDuration(existingDay.focus, existingDay.duration_target)
+            : existingDay.focus
+        });
       } else {
         dayEntries.push({
           day: dayName,

@@ -582,7 +582,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       {/* Docked Input & Quick Actions Bar */}
       <div
         className={`flex-none px-3.5 pt-2 bg-[#06090f]/95 backdrop-blur-xl border-t border-white/[0.06] z-20 flex flex-col gap-2 transition-[padding] duration-150 ${
-          isKeyboardOpen ? 'pb-2.5' : 'pb-[76px]'
+          isKeyboardOpen
+            ? 'pb-[max(0.625rem,env(safe-area-inset-bottom,0px))]'
+            : 'pb-[calc(4.35rem+env(safe-area-inset-bottom,0px)*0.45)]'
         }`}
       >
         <PlanConfirmationChips

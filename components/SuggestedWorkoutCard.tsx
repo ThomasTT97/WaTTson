@@ -1,6 +1,7 @@
 import React, { memo, useState, useRef } from 'react';
 import { Clock, Zap, Activity, Bike, ShieldAlert, Coffee, CheckCircle2, RefreshCw, CalendarPlus, Dumbbell, Sparkles, Trash2 } from 'lucide-react';
 import { WeeklyBriefing, formatDuration } from '../types';
+import { syncFocusTitleDuration } from '../services/directiveService';
 
 export type PlannedWorkoutSyncStatus = 'pushed' | 'outdated' | 'not_pushed';
 
@@ -354,7 +355,7 @@ export const SuggestedWorkoutCard: React.FC<SuggestedWorkoutCardProps> = memo(({
         <div className="flex-1 min-w-0 flex flex-col justify-center">
           <div className="flex items-center gap-2 mb-0.5">
             <h3 className={`font-semibold text-xs truncate leading-tight tracking-tight transition-colors ${isRest ? 'text-slate-300 group-hover:text-white' : titleClasses}`}>
-              {day.focus || 'Rest Day'}
+              {isRest ? 'Rest Day' : (day.duration_target > 0 ? syncFocusTitleDuration(day.focus || 'Workout', day.duration_target) : (day.focus || 'Rest Day'))}
             </h3>
             {isRest ? (
               <span className="text-[7.5px] font-semibold px-1.5 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1 shrink-0 text-slate-400 bg-[#080b11]/90 backdrop-blur-sm border border-white/[0.08]">

@@ -115,6 +115,21 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     ]
   },
   {
+    id: 'aerobic_endurance_150',
+    title: 'Endurance Ride (2h30)',
+    description: '2.5-hour Zone 2 endurance ride. Builds deeper aerobic stamina, mitochondrial density, and metabolic fat-burning efficiency for longer weekend rides.',
+    category: 'Endurance',
+    intensity: 'Easy',
+    sport: 'Cycling',
+    duration_minutes: 150,
+    tss: 103,
+    workout_steps: [
+      { duration: 15, target_pct: 0.55, label: 'Thorough gradual warmup' },
+      { duration: 130, target_pct: 0.65, label: 'Steady Zone 2 endurance block' },
+      { duration: 5, target_pct: 0.50, label: 'Spin out legs cooldown' }
+    ]
+  },
+  {
     id: 'aerobic_endurance_180',
     title: 'Endurance Ride (3h)',
     description: '3-hour Zone 2 steady-state aerobic endurance block. Promotes deeper adaptation in slow-twitch muscle fibers, improving cardiac output and fat clearance rates.',
@@ -126,6 +141,21 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     workout_steps: [
       { duration: 15, target_pct: 0.55, label: 'Thorough gradual warmup' },
       { duration: 160, target_pct: 0.65, label: 'Main steady Zone 2 endurance block' },
+      { duration: 5, target_pct: 0.50, label: 'Spin out legs cooldown' }
+    ]
+  },
+  {
+    id: 'aerobic_endurance_210',
+    title: 'Endurance Ride (3h30)',
+    description: '3.5-hour long aerobic endurance ride. Strengthens deep glycogen-sparing efficiency and muscular fatigue resistance for Gran Fondos and long events.',
+    category: 'Endurance',
+    intensity: 'Easy',
+    sport: 'Cycling',
+    duration_minutes: 210,
+    tss: 145,
+    workout_steps: [
+      { duration: 15, target_pct: 0.55, label: 'Thorough gradual warmup' },
+      { duration: 190, target_pct: 0.65, label: 'Sustained Zone 2 endurance block' },
       { duration: 5, target_pct: 0.50, label: 'Spin out legs cooldown' }
     ]
   },
@@ -621,16 +651,14 @@ export const matchWorkoutToLibrary = (focus: string, duration: number, intensity
     targetSport = 'Swimming';
   }
 
-  // Check if focus has an explicit duration pattern like (60m), (90m), (120m), etc.
+  // Determine target duration: prioritize explicit duration parameter over title hint
   const minuteMatch = normalizedFocus.match(/\((\d+)\s*m\)/i);
   let effectiveDuration = duration;
-  if (minuteMatch) {
-    effectiveDuration = parseInt(minuteMatch[1], 10);
-  } else if (duration > 0 && duration <= 6) {
+  if (duration > 0 && duration <= 6) {
     // LLM outputted duration in hours (e.g. 1.5, 2, 4) -> convert to minutes
     effectiveDuration = Math.round(duration * 60);
   } else if (!duration || duration <= 0) {
-    effectiveDuration = 60;
+    effectiveDuration = minuteMatch ? parseInt(minuteMatch[1], 10) : 60;
   }
 
   // Filter library by sport first

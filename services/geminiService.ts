@@ -21,6 +21,14 @@ export interface GenerateContentResponse {
   [key: string]: any;
 }
 
+export interface PlanGenerationProgress {
+  percent: number;
+  stage: string;
+  daysBuilt: number;
+  totalDays: number;
+  currentDayLabel?: string;
+}
+
 import { 
   Activity, 
   ActivityInterval, 
@@ -62,6 +70,7 @@ import {
   buildStructuredWorkoutForType,
   isNonCyclingFocus,
   isFocusTypeAllowedBySettings,
+  syncFocusTitleDuration,
   WorkoutFocusType
 } from "./directiveService";
 
@@ -381,6 +390,123 @@ const callGemini = async (params: any, options?: { preferFlashLite?: boolean; th
   return {
     text: data.text
   };
+};
+
+/**
+ * Streams a Gemini response over SSE and invokes onAccumulatedText as tokens arrive,
+ * falling back cleanly to callGemini if streaming is unavailable.
+ */
+const callGeminiStreamCollect = async (
+  params: any,
+  onAccumulatedText?: (accumulatedText: string) => void,
+  options?: { preferFlashLite?: boolean; thinkingLevel?: ThinkingLevel }
+): Promise<GenerateContentResponse> => {
+  if (!onAccumulatedText) {
+    return callGemini(params, options);
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-wattson-client': 'app',
+    'x-wattson-app-id': 'c1b22b2d-9717-465e-bcf5-f44e5221095e'
+  };
+
+  try {
+    const { auth } = await import('./firebase');
+    if (auth.currentUser) {
+      const token = await auth.currentUser.getIdToken();
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+    }
+  } catch {}
+
+  try {
+    const response = await fetch('/api/gemini/stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ params, options })
+    });
+
+    if (!response.ok || !response.body) {
+      let serverErrMsg = `Streaming failed (${response.status})`;
+      try {
+        const errJson = await response.json();
+        if (errJson?.error) serverErrMsg = String(errJson.error);
+      } catch {}
+      const err: any = new Error(serverErrMsg);
+      err.status = response.status;
+      throw err;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let accumulatedText = '';
+
+    const processDataLine = (line: string): string | null => {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith('data:')) return null;
+      const dataStr = trimmed.substring(5).trim();
+      if (dataStr === '[DONE]') return '__DONE__';
+      try {
+        const parsed = JSON.parse(dataStr);
+        if (parsed.text) {
+          accumulatedText += parsed.text;
+          onAccumulatedText(accumulatedText);
+        } else if (parsed.error) {
+          const sseErr: any = new Error(parsed.error);
+          if (parsed.status) sseErr.status = parsed.status;
+          throw sseErr;
+        }
+      } catch (e: any) {
+        if (e.message && e.message !== 'Unexpected end of JSON input') {
+          throw e;
+        }
+      }
+      return null;
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const status = processDataLine(line);
+        if (status === '__DONE__' && accumulatedText.trim().length > 0) {
+          return { text: accumulatedText };
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      processDataLine(buffer);
+    }
+
+    if (accumulatedText.trim().length > 0) {
+      return { text: accumulatedText };
+    }
+    throw new Error('Empty stream response.');
+  } catch (streamErr: any) {
+    const streamErrMsg = streamErr?.message || '';
+    const streamStatus = streamErr?.status;
+    if (
+      streamStatus === 429 ||
+      streamStatus === 403 ||
+      streamStatus === 413 ||
+      /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(streamErrMsg) ||
+      streamErrMsg.includes('Settings > Secrets') ||
+      streamErrMsg.includes('API key') ||
+      streamErrMsg.includes('API_KEY_INVALID') ||
+      streamErrMsg.includes('permission denied')
+    ) {
+      throw streamErr;
+    }
+    console.warn('[Gemini Service] Weekly stream failed, falling back to standard generate:', streamErrMsg);
+    return callGemini(params, options);
+  }
 };
 
 /**
@@ -1157,7 +1283,7 @@ export const normalizeBriefingDays = (
         return {
           ...currentDay,
           focus: currentDay.focus && detectWorkoutFocusType(currentDay.focus) === fallbackNonCycling
-            ? currentDay.focus
+            ? syncFocusTitleDuration(currentDay.focus, targetDuration)
             : built.focus,
           intensity: built.intensity,
           workout_steps: built.workout_steps,
@@ -1221,7 +1347,7 @@ export const normalizeBriefingDays = (
 
         return {
           ...currentDay,
-          focus: matched.title,
+          focus: syncFocusTitleDuration(matched.title, targetDuration),
           workout_steps: finalSteps,
           duration_target: targetDuration,
           load_target: matched.tss ? Math.round(matched.tss * (targetDuration / matchedDuration)) : Math.round(targetDuration * 0.7),
@@ -1237,7 +1363,7 @@ export const normalizeBriefingDays = (
         return {
           ...currentDay,
           focus: currentDay.focus && (!requestedType || detectWorkoutFocusType(currentDay.focus) === fallbackType)
-            ? currentDay.focus
+            ? syncFocusTitleDuration(currentDay.focus, targetDuration)
             : built.focus,
           intensity: built.intensity,
           workout_steps: built.workout_steps,
@@ -1279,10 +1405,12 @@ export const normalizeBriefingDays = (
         ? currentDay.workout_steps.map(s => ({ ...s, target_watts: 0, target_pct: 0 }))
         : sanitizeWorkoutSteps(currentDay.workout_steps, ftp);
       const computedDuration = sanitizedSteps ? sanitizedSteps.reduce((sum, s) => sum + s.duration, 0) : currentDay.duration_target;
+      const finalDuration = computedDuration || currentDay.duration_target;
       return {
         ...currentDay,
+        focus: finalDuration > 0 ? syncFocusTitleDuration(currentDay.focus, finalDuration) : currentDay.focus,
         workout_steps: sanitizedSteps,
-        duration_target: computedDuration || currentDay.duration_target
+        duration_target: finalDuration
       };
     }
 
@@ -1479,8 +1607,22 @@ export const getWeeklyBriefing = async (
   weekIndex?: number,
   methodology?: TrainingMethodology,
   existingBriefing?: WeeklyBriefing | null,
-  supplementaryDisciplines: SupplementaryDiscipline[] = []
+  supplementaryDisciplines: SupplementaryDiscipline[] = [],
+  onProgress?: (progress: PlanGenerationProgress) => void
 ): Promise<WeeklyBriefing> => {
+  const emitProgress = (progress: PlanGenerationProgress) => {
+    try {
+      onProgress?.(progress);
+    } catch {}
+  };
+
+  emitProgress({
+    percent: 6,
+    stage: 'Analyzing training load & availability',
+    daysBuilt: 0,
+    totalDays: 7
+  });
+
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   
@@ -1508,7 +1650,16 @@ export const getWeeklyBriefing = async (
   
   if (!force) {
     const cached = getCache(cacheKey);
-    if (cached) return normalizeBriefingDays(cached, planContext, trainingMode, supplementaryDisciplines);
+    if (cached) {
+      const normalized = normalizeBriefingDays(cached, planContext, trainingMode, supplementaryDisciplines);
+      emitProgress({
+        percent: 100,
+        stage: 'Plan ready',
+        daysBuilt: 7,
+        totalDays: 7
+      });
+      return normalized;
+    }
   }
 
   return withInFlightDedup(`${force ? 'force:' : ''}${cacheKey}`, async () => {
@@ -1650,54 +1801,114 @@ export const getWeeklyBriefing = async (
     yesterdayRestContext
   });
 
-  const response = await callGemini({
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    config: {
-      responseMimeType: 'application/json',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          phase: { type: Type.STRING },
-          focus: { type: Type.STRING },
-          outlook_summary: { type: Type.STRING },
-          days: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                day: { type: Type.STRING },
-                focus: { type: Type.STRING },
-                load_target: { type: Type.NUMBER },
-                duration_target: { type: Type.NUMBER },
-                intensity: { type: Type.STRING, enum: ['Easy', 'Medium', 'Hard', 'Rest'] },
-                why: { type: Type.STRING },
-                workout_steps: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      duration: { type: Type.NUMBER },
-                      target_watts: { type: Type.NUMBER },
-                      target_pct: { type: Type.NUMBER },
-                      label: { type: Type.STRING }
-                    },
-                    required: ['duration', 'target_watts', 'label']
-                  }
-                }
-              },
-              required: ['day', 'focus', 'load_target', 'duration_target', 'intensity', 'why']
-            }
-          }
-        },
-        required: ['phase', 'focus', 'outlook_summary', 'days']
-      }
-    }
+  emitProgress({
+    percent: 14,
+    stage: 'Connecting to coaching engine',
+    daysBuilt: 0,
+    totalDays: 7
   });
+
+  let highestEmittedPercent = 14;
+  const response = await callGeminiStreamCollect(
+    {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: {
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            phase: { type: Type.STRING },
+            focus: { type: Type.STRING },
+            outlook_summary: { type: Type.STRING },
+            days: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  day: { type: Type.STRING },
+                  focus: { type: Type.STRING },
+                  load_target: { type: Type.NUMBER },
+                  duration_target: { type: Type.NUMBER },
+                  intensity: { type: Type.STRING, enum: ['Easy', 'Medium', 'Hard', 'Rest'] },
+                  why: { type: Type.STRING },
+                  workout_steps: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        duration: { type: Type.NUMBER },
+                        target_watts: { type: Type.NUMBER },
+                        target_pct: { type: Type.NUMBER },
+                        label: { type: Type.STRING }
+                      },
+                      required: ['duration', 'target_watts', 'label']
+                    }
+                  }
+                },
+                required: ['day', 'focus', 'load_target', 'duration_target', 'intensity', 'why']
+              }
+            }
+          },
+          required: ['phase', 'focus', 'outlook_summary', 'days']
+        }
+      }
+    },
+    (accumulatedText) => {
+      const dayMatches = [...accumulatedText.matchAll(/"day"\s*:\s*"([^"]+)"/g)];
+      const daysBuilt = Math.min(dayMatches.length, 7);
+
+      if (daysBuilt === 0) {
+        const phaseMatch = accumulatedText.match(/"phase"\s*:\s*"([^"]+)"/);
+        const pct = Math.max(highestEmittedPercent, Math.min(20, 14 + Math.round(accumulatedText.length / 120)));
+        highestEmittedPercent = pct;
+        emitProgress({
+          percent: pct,
+          stage: phaseMatch ? `Structuring ${phaseMatch[1]}` : 'Designing weekly structure',
+          daysBuilt: 0,
+          totalDays: 7
+        });
+        return;
+      }
+
+      const lastMatch = dayMatches[daysBuilt - 1];
+      const currentDayLabel = lastMatch[1];
+      const lastIdx = (lastMatch.index ?? 0) + lastMatch[0].length;
+      const tailChars = Math.max(0, accumulatedText.length - lastIdx);
+      const subDayFraction = Math.min(0.82, tailChars / 480);
+      const rawPct = Math.round(22 + ((daysBuilt - 1 + subDayFraction) / 7) * 68);
+      const pct = Math.max(highestEmittedPercent, Math.min(90, rawPct));
+      highestEmittedPercent = pct;
+
+      emitProgress({
+        percent: pct,
+        stage: `Building ${currentDayLabel}`,
+        daysBuilt,
+        totalDays: 7,
+        currentDayLabel
+      });
+    }
+  );
+
+  emitProgress({
+    percent: Math.max(highestEmittedPercent, 94),
+    stage: 'Calibrating power zones & availability',
+    daysBuilt: 7,
+    totalDays: 7
+  });
+
   const rawResult = safeParseJSON(response.text) as WeeklyBriefing;
   const result = normalizeBriefingDays(rawResult, planContext, trainingMode, supplementaryDisciplines);
   result.ftp = ftp || 250;
   setCache(cacheKey, result);
+
+  emitProgress({
+    percent: 100,
+    stage: 'Plan ready',
+    daysBuilt: 7,
+    totalDays: 7
+  });
+
   return result;
   });
 };

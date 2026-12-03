@@ -18,7 +18,7 @@ import {
   formatDuration
 } from './types';
 import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout } from './services/intervalsService';
-import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches } from './services/geminiService';
+import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches, PlanGenerationProgress } from './services/geminiService';
 import { buildAthleteCacheKey, loadCachedAthleteHistory, saveCachedAthleteHistory, clearCachedAthleteHistory } from './services/cacheDb';
 import { 
   PlanDirective, 
@@ -35,7 +35,8 @@ import {
   isNonCyclingFocus,
   stripDirectivesForDisabledDiscipline,
   detectWorkoutFocusType,
-  isFocusTypeAllowedBySettings
+  isFocusTypeAllowedBySettings,
+  syncFocusTitleDuration
 } from './services/directiveService';
 import { ActivityCard } from './components/ActivityCard';
 import { SuggestedWorkoutCard, formatPlannedRideTitle, PlannedWorkoutSyncStatus } from './components/SuggestedWorkoutCard';
@@ -50,6 +51,7 @@ import {
 
 import { WorkoutLibrary } from './components/WorkoutLibrary';
 import { ChangelogModal } from './components/ChangelogModal';
+import { PlanUpdateProgressCard } from './components/PlanUpdateProgressCard';
 import { APP_VERSION, APP_RELEASES, LATEST_RELEASE, LAST_SEEN_VERSION_KEY } from './services/changelog';
 const RiderPowerCurve = lazy(() => import('./components/RiderPowerCurve').then(m => ({ default: m.RiderPowerCurve })));
 const AerobicEfficiencyDecouplingChart = lazy(() => import('./components/AerobicEfficiencyDecouplingChart').then(m => ({ default: m.AerobicEfficiencyDecouplingChart })));
@@ -365,6 +367,7 @@ const App: React.FC = () => {
   });
   const [weeklyBriefingError, setWeeklyBriefingError] = useState<string | null>(null);
   const [loadingWeeklyBriefing, setLoadingWeeklyBriefing] = useState(false);
+  const [planUpdateProgress, setPlanUpdateProgress] = useState<PlanGenerationProgress | null>(null);
   const [generatedWeeks, setGeneratedWeeks] = useState<number[]>(() => {
     try {
       const saved = localStorage.getItem('wattson_saved_generated_weeks');
@@ -841,7 +844,7 @@ const App: React.FC = () => {
           adaptedDays.push({
             ...existingDay,
             day: dayName,
-            focus: existingDay.focus,
+            focus: syncFocusTitleDuration(existingDay.focus, requestedMins),
             duration_target: requestedMins,
             load_target: Math.round((existingDay.load_target || Math.round(oldDur * 0.7)) * (requestedMins / oldDur)),
             workout_steps: scaledSteps,
@@ -2498,7 +2501,14 @@ const App: React.FC = () => {
     } else {
       setLoadingWeeklyBriefing(true);
     }
+    setPlanUpdateProgress({
+      percent: 5,
+      stage: 'Preparing training schedule',
+      daysBuilt: 0,
+      totalDays: 7
+    });
     setWeeklyBriefingError(null);
+    let succeeded = false;
     try {
       const now = new Date();
       const todayStr = toLocalDateStr(now);
@@ -2522,7 +2532,25 @@ const App: React.FC = () => {
       const activeTrainingMode = trainingModeArg || trainingMode;
       const existingBriefingForPrompt = overrideExistingBriefing !== undefined ? overrideExistingBriefing : weeklyBriefingRef.current;
 
-      const data = await getWeeklyBriefing(activities, wellnessData, userGoal, startContext, ftp || undefined, powerCurves, ctxToUse || undefined, force, activeMode, activeTrainingMode, weekIndex, trainingMethodology, existingBriefingForPrompt, supplementaryDisciplines);
+      const data = await getWeeklyBriefing(
+        activities,
+        wellnessData,
+        userGoal,
+        startContext,
+        ftp || undefined,
+        powerCurves,
+        ctxToUse || undefined,
+        force,
+        activeMode,
+        activeTrainingMode,
+        weekIndex,
+        trainingMethodology,
+        existingBriefingForPrompt,
+        supplementaryDisciplines,
+        (prog) => {
+          setPlanUpdateProgress(prev => prev ? { ...prog, percent: Math.max(prev.percent, prog.percent) } : prog);
+        }
+      );
       const harmonizedData = harmonizeBriefingWithAvailability(data, ctxToUse, ftp || 250);
       let finalTodayAdapted: WeeklyBriefing['days'][0] | undefined = harmonizedData.days?.[0];
 
@@ -2607,6 +2635,14 @@ const App: React.FC = () => {
       } else {
         setGeneratedWeeks([1, 2, 3, 4]);
       }
+      succeeded = true;
+      setPlanUpdateProgress({
+        percent: 100,
+        stage: 'Plan synchronized',
+        daysBuilt: 7,
+        totalDays: 7
+      });
+      await new Promise(resolve => setTimeout(resolve, 320));
     } catch (err: any) {
       console.error("Failed to load weekly briefing:", err);
       setWeeklyBriefingError(err.message || String(err));
@@ -2617,7 +2653,8 @@ const App: React.FC = () => {
       } else {
         setLoadingWeeklyBriefing(false);
       }
-      if (lastAppliedTweak) {
+      setPlanUpdateProgress(null);
+      if (succeeded && lastAppliedTweak) {
         setShowTweakSuccessNotice(true);
       }
     }
@@ -3662,26 +3699,10 @@ const App: React.FC = () => {
               <div className="space-y-2">
                 {/* Visual indicator when plan is updating or updated */}
                 {isPlanUpdating && (
-                  <div className="p-3 rounded-2xl border border-emerald-500/20 bg-emerald-950/20 animate-pulse flex items-center gap-3">
-                    <div className="w-6 h-6 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-                      <Loader2 size={13} className="animate-spin text-emerald-400" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[8px] font-semibold uppercase tracking-wider text-emerald-400">
-                          Updating Plan
-                        </span>
-                        {lastAppliedTweak && (
-                          <span className="text-[8px] font-medium text-slate-400 truncate">
-                            "{lastAppliedTweak}"
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] font-medium text-slate-200 truncate mt-0.5">
-                        Recalibrating workouts to match requested change...
-                      </p>
-                    </div>
-                  </div>
+                  <PlanUpdateProgressCard
+                    progress={planUpdateProgress}
+                    lastAppliedTweak={lastAppliedTweak}
+                  />
                 )}
 
                 {!isPlanUpdating && showTweakSuccessNotice && lastAppliedTweak && (
@@ -3858,28 +3879,10 @@ const App: React.FC = () => {
                   <div className="space-y-2 pt-0.5">
                     {/* Plan Updating Indicator */}
                     {isPlanUpdating && (
-                      <div className="p-3 rounded-2xl border border-emerald-500/20 bg-emerald-950/20 animate-pulse flex items-center gap-3 my-1">
-                        <div className="flex flex-col gap-2 w-full">
-                          <div className="w-full bg-emerald-500/20 h-1.5 rounded-full overflow-hidden">
-                            <div className="bg-emerald-400 h-full w-[70%] animate-pulse rounded-full" />
-                          </div>
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[8px] font-semibold uppercase tracking-wider text-emerald-400">
-                              Updating Plan
-                            </span>
-                            {lastAppliedTweak && (
-                              <span className="text-[8px] font-medium text-slate-400 truncate">
-                                "{lastAppliedTweak}"
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] font-medium text-slate-200 truncate mt-0.5">
-                            Recalibrating workouts to match requested change...
-                          </p>
-                        </div>
-                      </div>
+                      <PlanUpdateProgressCard
+                        progress={planUpdateProgress}
+                        lastAppliedTweak={lastAppliedTweak}
+                      />
                     )}
                     
                     {/* Far Future Rides (Expanded) */}
@@ -5072,7 +5075,7 @@ const App: React.FC = () => {
     </AnimatePresence>
       {showWorkoutDetail && currentWorkout && (
         <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200" onClick={() => setShowWorkoutDetail(false)}>
-          <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md h-[100dvh] sm:h-auto sm:max-h-[88dvh] rounded-none sm:rounded-[2.2rem] p-5 sm:p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] sm:shadow-2xl flex flex-col overflow-hidden relative" onClick={e => e.stopPropagation()}>
+          <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md h-full sm:h-auto sm:max-h-[88dvh] rounded-none sm:rounded-[2.2rem] p-5 sm:p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] sm:shadow-2xl flex flex-col overflow-hidden relative" onClick={e => e.stopPropagation()}>
             
             {/* Mobile drag handle */}
             <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-3 shrink-0 sm:hidden" />
@@ -6403,7 +6406,10 @@ const App: React.FC = () => {
       />
       {/* Floating Modern Navigation Dock */}
       {!isKeyboardOpen && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1">
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1"
+          style={{ bottom: 'max(0.5rem, calc(env(safe-area-inset-bottom, 0px) * 0.45 + 6px))' }}
+        >
           {[
             { id: 'dashboard', icon: LayoutDashboard, label: 'Overview' },
             { id: 'rides', icon: trainingMode === 'cycling' ? Bike : ActivityIcon, label: trainingMode === 'cycling' ? 'Rides' : 'Training' },

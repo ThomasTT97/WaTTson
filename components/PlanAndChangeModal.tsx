@@ -78,7 +78,7 @@ export const parseDurationStrToMins = (str: string): number => {
     return parseInt(mMatch[1], 10);
   }
 
-  const hmMatch = s.match(/^(\d+)h\s*(\d+)m$/);
+  const hmMatch = s.match(/^(\d+)h\s*(\d+)(?:m|min)?$/);
   if (hmMatch) {
     return parseInt(hmMatch[1], 10) * 60 + parseInt(hmMatch[2], 10);
   }
