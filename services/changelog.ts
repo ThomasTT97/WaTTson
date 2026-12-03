@@ -17,6 +17,26 @@ export const LAST_SEEN_VERSION_KEY = 'wattson_last_seen_version';
 
 export const APP_RELEASES: AppReleaseEntry[] = [
   {
+    version: '1.3.0',
+    date: 'Dec 2026',
+    title: 'Responsive Desktop & Tablet Layout',
+    summary: 'Optimized workspace layout for desktop and tablet displays with centered framing, modal polish, and refined chat navigation.',
+    changes: [
+      {
+        type: 'New',
+        text: 'Responsive desktop and tablet app framing that scales gracefully beyond mobile width with clean card styling.'
+      },
+      {
+        type: 'Improved',
+        text: 'Streamlined chat view by removing redundant schedule context headers for a cleaner message workspace.'
+      },
+      {
+        type: 'Improved',
+        text: 'Availability modal updated to a centered card sheet matching the rest of the application modals.'
+      }
+    ]
+  },
+  {
     version: '1.2.0',
     date: 'Dec 2026',
     title: 'Swipe Actions, Library Tiles & Version History',

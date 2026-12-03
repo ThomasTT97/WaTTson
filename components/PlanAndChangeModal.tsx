@@ -639,7 +639,7 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
       onClick={onClose}
     >
       <div 
-        className="bg-[#0b0f19] w-full h-full p-4 sm:p-5 relative border border-white/10 shadow-2xl space-y-3.5 flex flex-col"
+        className="bg-[#0b0f19] w-full sm:max-w-md h-auto max-h-[85vh] rounded-t-2xl sm:rounded-2xl p-4 sm:p-5 relative border border-white/10 shadow-2xl space-y-3.5 flex flex-col"
         onClick={e => e.stopPropagation()}
       >
         {/* Minimalist Header */}

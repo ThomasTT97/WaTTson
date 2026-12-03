@@ -504,26 +504,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
 
   return (
     <div className="h-full bg-transparent overflow-hidden flex flex-col relative font-sans max-w-full">
-      {/* Compact Schedule Context Bar (unboxed metadata) */}
-      <div className="shrink-0 px-4 py-2 border-b border-white/[0.06] bg-[#07090e]/90 backdrop-blur-md flex items-center justify-between gap-3 z-10">
-        <div className="flex items-center gap-2 min-w-0 text-[11px] leading-snug">
-          <span className="font-semibold text-emerald-400 shrink-0 tabular-nums">
-            {chatContextSummary.dayLabel}
-          </span>
-          <span className="text-slate-600 shrink-0" aria-hidden="true">·</span>
-          <span className="text-slate-300 font-medium truncate">
-            {chatContextSummary.todayText}
-          </span>
-        </div>
-        {chatContextSummary.tomorrowText && (
-          <div className="hidden sm:flex items-center gap-1.5 shrink-0 text-[11px] text-slate-500 max-w-[170px]">
-            <span className="shrink-0">Next:</span>
-            <span className="truncate font-medium text-slate-400">{chatContextSummary.tomorrowText}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Scrollable Messages Viewport */}
       <div className="flex-1 min-h-0 relative flex flex-col">
         <div
           ref={scrollContainerRef}

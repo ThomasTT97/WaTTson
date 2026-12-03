@@ -3467,7 +3467,7 @@ const App: React.FC = () => {
 
   return (
     <div 
-      className="fixed inset-0 flex flex-col overflow-hidden bg-transparent max-w-[450px] mx-auto w-full shadow-2xl" 
+      className="fixed inset-0 sm:inset-auto sm:top-3 sm:bottom-3 sm:left-1/2 sm:-translate-x-1/2 flex flex-col overflow-hidden bg-transparent w-full sm:max-w-xl md:max-w-2xl lg:max-w-3xl sm:rounded-3xl sm:border sm:border-white/10 sm:shadow-[0_25px_60px_rgba(0,0,0,0.8)]" 
     >
       <div className="premium-bg"></div>
       
