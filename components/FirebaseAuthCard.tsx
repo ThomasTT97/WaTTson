@@ -94,7 +94,7 @@ export const FirebaseAuthCard: React.FC<FirebaseAuthCardProps> = ({
                   </div>
                 )}
                 <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#05070a] flex items-center justify-center">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 </div>
               </div>
               <div className="min-w-0">

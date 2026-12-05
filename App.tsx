@@ -3393,6 +3393,535 @@ const App: React.FC = () => {
 
 
   const currentWorkout = suggestion ? (showAlternative ? suggestion.alternative : suggestion.primary) : null;
+  const effectiveDesktopSettingsView = settingsView === 'main' ? 'rider_profile' : settingsView;
+
+  const renderInsightsContent = (variant: 'modal' | 'inline' = 'modal') => {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+
+    let stepperNode: React.ReactNode = null;
+    if (insightsPeriod === 'week') {
+      const canGoForward = selectedWeekOffset < 0;
+      let title: string;
+      let subtitle: string;
+      if (selectedWeekOffset === 0) {
+        const currIso = getISOWeekNumber(now);
+        title = 'Last 7 Days';
+        subtitle = `Week ${currIso.week} · Rolling 7d`;
+      } else {
+        const calendarOffset = selectedWeekOffset + 1;
+        const { start: weekStart, end: weekEnd } = getWeekRange(calendarOffset);
+        const iso = getISOWeekNumber(weekStart);
+        title = iso.year !== currentYear ? `Week ${iso.week} (${iso.year})` : `Week ${iso.week}`;
+        const startDay = weekStart.getDate();
+        const endDay = weekEnd.getDate();
+        const startMonth = weekStart.toLocaleDateString('en-US', { month: 'short' });
+        const endMonth = weekEnd.toLocaleDateString('en-US', { month: 'short' });
+        const year = weekEnd.getFullYear();
+        subtitle = startMonth === endMonth
+          ? `${startMonth} ${startDay} – ${endDay}, ${year}`
+          : `${startMonth} ${startDay} – ${endMonth} ${endDay}, ${year}`;
+      }
+      stepperNode = (
+        <div className="flex items-center justify-between px-2 py-1.5 bg-white/[0.02] border border-white/[0.06] rounded-xl">
+          <button
+            type="button"
+            onClick={() => setSelectedWeekOffset(w => w - 1)}
+            className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
+            title="Previous Week"
+          >
+            <ChevronLeft size={14} />
+          </button>
+          <div className="flex flex-col items-center justify-center min-w-0 px-2 text-center">
+            <span className="text-xs font-bold text-white font-mono tabular-nums leading-tight">{title}</span>
+            <span className="text-[10px] text-slate-400 font-medium leading-tight">{subtitle}</span>
+          </div>
+          <div className="flex items-center gap-1">
+            {selectedWeekOffset !== 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedWeekOffset(0)}
+                className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded transition-all cursor-pointer whitespace-nowrap"
+                title="Back to rolling 7 days"
+              >
+                Now
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedWeekOffset(w => Math.min(0, w + 1))}
+              disabled={!canGoForward}
+              className={`p-1.5 rounded-lg transition-colors ${
+                canGoForward
+                  ? 'text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer'
+                  : 'text-slate-600 opacity-25 cursor-not-allowed'
+              }`}
+              title="Next Week"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+      );
+    } else if (insightsPeriod === 'month') {
+      const canGoForward = selectedMonthOffset < 0;
+      let title: string;
+      let subtitle: string;
+      if (selectedMonthOffset === 0) {
+        title = 'Last 30 Days';
+        subtitle = 'Rolling 30 days';
+      } else {
+        const calendarOffset = selectedMonthOffset + 1;
+        const { start: monthStart, end: monthEnd } = getMonthRange(calendarOffset);
+        title = monthStart.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+        subtitle = `${monthStart.toLocaleDateString('en-US', { month: 'short' })} 1 – ${monthEnd.getDate()}, ${monthStart.getFullYear()}`;
+      }
+      stepperNode = (
+        <div className="flex items-center justify-between px-2 py-1.5 bg-white/[0.02] border border-white/[0.06] rounded-xl">
+          <button
+            type="button"
+            onClick={() => setSelectedMonthOffset(m => m - 1)}
+            className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
+            title="Previous Month"
+          >
+            <ChevronLeft size={14} />
+          </button>
+          <div className="flex flex-col items-center justify-center min-w-0 px-2 text-center">
+            <span className="text-xs font-bold text-white font-mono tabular-nums leading-tight">{title}</span>
+            <span className="text-[10px] text-slate-400 font-medium leading-tight">{subtitle}</span>
+          </div>
+          <div className="flex items-center gap-1">
+            {selectedMonthOffset !== 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonthOffset(0)}
+                className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded transition-all cursor-pointer whitespace-nowrap"
+                title="Back to rolling 30 days"
+              >
+                Now
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedMonthOffset(m => Math.min(0, m + 1))}
+              disabled={!canGoForward}
+              className={`p-1.5 rounded-lg transition-colors ${
+                canGoForward
+                  ? 'text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer'
+                  : 'text-slate-600 opacity-25 cursor-not-allowed'
+              }`}
+              title="Next Month"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+      );
+    } else if (insightsPeriod === 'season') {
+      const canGoForward = selectedSeasonYear < currentYear;
+      stepperNode = (
+        <div className="flex items-center justify-between px-2 py-1.5 bg-white/[0.02] border border-white/[0.06] rounded-xl">
+          <button
+            type="button"
+            onClick={() => setSelectedSeasonYear(y => y - 1)}
+            className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
+            title="Previous Season"
+          >
+            <ChevronLeft size={14} />
+          </button>
+          <div className="flex flex-col items-center justify-center min-w-0 px-2 text-center">
+            <span className="text-xs font-bold text-white font-mono tabular-nums leading-tight">Season {selectedSeasonYear}</span>
+            <span className="text-[10px] text-slate-400 font-medium leading-tight">
+              {selectedSeasonYear === currentYear ? 'Current season' : 'Complete year'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            {selectedSeasonYear !== currentYear && (
+              <button
+                type="button"
+                onClick={() => setSelectedSeasonYear(currentYear)}
+                className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded transition-all cursor-pointer whitespace-nowrap"
+                title="Back to current season"
+              >
+                Now
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedSeasonYear(y => Math.min(currentYear, y + 1))}
+              disabled={!canGoForward}
+              className={`p-1.5 rounded-lg transition-colors ${
+                canGoForward
+                  ? 'text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer'
+                  : 'text-slate-600 opacity-25 cursor-not-allowed'
+              }`}
+              title="Next Season"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+      );
+    } else {
+      stepperNode = (
+        <div className="flex items-center justify-center px-2 py-2 bg-white/[0.02] border border-white/[0.06] rounded-xl">
+          <span className="text-[11px] font-medium text-slate-400">
+            {insightsPeriod === '6months' ? 'Rolling past 180 days of activity' : 'Rolling past 365 days of activity'}
+          </span>
+        </div>
+      );
+    }
+
+    let cutoff: Date, endCutoff: Date, weeks: number;
+    if (insightsPeriod === 'week') {
+      if (selectedWeekOffset === 0) {
+        cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        endCutoff = now;
+        weeks = 1;
+      } else {
+        const calendarOffset = selectedWeekOffset + 1;
+        const { start: weekStart, end: weekEnd } = getWeekRange(calendarOffset);
+        cutoff = weekStart;
+        endCutoff = weekEnd;
+        weeks = 1;
+      }
+    } else if (insightsPeriod === 'month') {
+      if (selectedMonthOffset === 0) {
+        cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        endCutoff = now;
+        weeks = 30 / 7;
+      } else {
+        const calendarOffset = selectedMonthOffset + 1;
+        const { start: monthStart, end: monthEnd } = getMonthRange(calendarOffset);
+        cutoff = monthStart;
+        endCutoff = monthEnd;
+        const effectiveEnd = endCutoff.getTime() > now.getTime() ? now : endCutoff;
+        const activeDays = Math.max(1, (effectiveEnd.getTime() - cutoff.getTime()) / (24 * 60 * 60 * 1000));
+        weeks = Math.max(1, activeDays / 7);
+      }
+    } else if (insightsPeriod === 'season') {
+      cutoff = new Date(selectedSeasonYear, 0, 1, 0, 0, 0, 0);
+      endCutoff = new Date(selectedSeasonYear, 11, 31, 23, 59, 59, 999);
+      const effectiveEnd = endCutoff.getTime() > now.getTime() ? now : endCutoff;
+      const activeDays = Math.max(1, (effectiveEnd.getTime() - cutoff.getTime()) / (24 * 60 * 60 * 1000));
+      weeks = Math.max(1, activeDays / 7);
+    } else {
+      const daysMap = { '6months': 180, year: 365 };
+      const days = daysMap[insightsPeriod];
+      cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+      endCutoff = now;
+      weeks = days / 7;
+    }
+
+    const filtered = (activities || []).filter(a => {
+      const d = new Date(a.start_date_local);
+      return d >= cutoff && d <= endCutoff;
+    });
+
+    const formatThousand = (val: number | string, decimals: number = 0) => {
+      const num = typeof val === 'number' ? val : parseFloat(val as string);
+      if (isNaN(num)) return val;
+      const fixed = num.toFixed(decimals);
+      const parts = fixed.split('.');
+      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      return parts.join(',');
+    };
+
+    const totalHoursNum = filtered.reduce((acc, a) => acc + (a.moving_time || 0), 0) / 3600;
+    const totalHours = formatThousand(totalHoursNum, 1);
+    const rawTotalTss = Math.round(filtered.reduce((acc, a) => acc + (a.icu_training_load || a.icu_tss || 0), 0));
+    const totalTss = formatThousand(rawTotalTss);
+    const avgTssPerWeek = formatThousand(Math.round(rawTotalTss / Math.max(1, weeks)));
+    const totalDistKmNum = filtered.reduce((acc, a) => acc + (a.distance || 0), 0) / 1000;
+    const totalDistKm = formatThousand(totalDistKmNum, 0);
+
+    const getNormalizedPower = (a: any): number => {
+      if (!a) return 0;
+      if (typeof a.icu_weighted_avg_watts === 'number' && a.icu_weighted_avg_watts > 0) return Math.round(a.icu_weighted_avg_watts);
+      if (typeof a.weighted_average_watts === 'number' && a.weighted_average_watts > 0) return Math.round(a.weighted_average_watts);
+      if (typeof a.icu_weighted_average_watts === 'number' && a.icu_weighted_average_watts > 0) return Math.round(a.icu_weighted_average_watts);
+      if (typeof a.normalized_power === 'number' && a.normalized_power > 0) return Math.round(a.normalized_power);
+      if (typeof a.np === 'number' && a.np > 0) return Math.round(a.np);
+      const avgP = a.average_watts || a.icu_average_watts || 0;
+      if (avgP > 0 && typeof a.icu_variability_index === 'number' && a.icu_variability_index > 0) {
+        return Math.round(avgP * a.icu_variability_index);
+      }
+      return 0;
+    };
+
+    const powerActivities = filtered.filter(a => (a.average_watts && a.average_watts > 0) || (a.icu_average_watts && a.icu_average_watts > 0));
+    const avgWattsVal = powerActivities.length > 0
+      ? Math.round(powerActivities.reduce((acc, a) => acc + (a.average_watts || a.icu_average_watts || 0), 0) / powerActivities.length)
+      : 0;
+
+    const npActivities = filtered.filter(a => getNormalizedPower(a) > 0);
+    const avgNpVal = npActivities.length > 0
+      ? Math.round(npActivities.reduce((acc, a) => acc + getNormalizedPower(a), 0) / npActivities.length)
+      : 0;
+
+    const hrActivities = filtered.filter(a => a.average_heartrate && a.average_heartrate > 0);
+    const avgHrVal = hrActivities.length > 0
+      ? Math.round(hrActivities.reduce((acc, a) => acc + (a.average_heartrate || 0), 0) / hrActivities.length)
+      : 0;
+
+    const efActivities = filtered.filter(a => {
+      if (typeof a.icu_efficiency_factor === 'number' && a.icu_efficiency_factor > 0) return true;
+      const np = getNormalizedPower(a) || (a.average_watts || a.icu_average_watts || 0);
+      const hr = a.average_heartrate || 0;
+      return np > 0 && hr > 0;
+    });
+
+    const avgEfVal = efActivities.length > 0
+      ? efActivities.reduce((acc, a) => {
+          if (typeof a.icu_efficiency_factor === 'number' && a.icu_efficiency_factor > 0) {
+            return acc + a.icu_efficiency_factor;
+          }
+          const np = getNormalizedPower(a) || (a.average_watts || a.icu_average_watts || 0);
+          const hr = a.average_heartrate || 1;
+          return acc + (np / hr);
+        }, 0) / efActivities.length
+      : 0;
+
+    const avgEf = avgEfVal > 0 ? formatThousand(avgEfVal, 2) : '—';
+
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-col gap-2">
+          <div className="flex p-0.5 bg-white/[0.02] border border-white/[0.06] rounded-xl">
+            {(['week', 'month', '6months', 'year', 'season'] as const).map((period) => (
+              <button
+                key={period}
+                type="button"
+                onClick={() => setInsightsPeriod(period)}
+                className={`flex-1 py-1.5 rounded-lg text-[9.5px] font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                  insightsPeriod === period
+                    ? 'bg-white/10 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {period === 'week' ? 'Week' : period === 'month' ? 'Month' : period === '6months' ? '6M' : period === 'season' ? 'Season' : '1Y'}
+              </button>
+            ))}
+          </div>
+          {stepperNode}
+        </div>
+
+        <div className={`grid gap-2.5 ${variant === 'modal' ? 'grid-cols-2 md:grid-cols-3' : 'grid-cols-2'}`}>
+          <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
+            <span className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider block">Total Volume</span>
+            <p className="text-base sm:text-lg font-bold text-white font-mono tabular-nums leading-tight">{totalHours}h</p>
+            <span className="text-[10px] text-slate-500 block truncate tabular-nums">{filtered.length} activities logged</span>
+          </div>
+          <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
+            <span className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider block">Training Load</span>
+            <p className="text-base sm:text-lg font-bold text-amber-400 font-mono tabular-nums leading-tight">{totalTss} TSS</p>
+            <span className="text-[10px] text-slate-500 block truncate tabular-nums">
+              {insightsPeriod === 'week'
+                ? (selectedWeekOffset === 0 ? 'Last 7 days load' : 'Weekly total load')
+                : (insightsPeriod === 'month' && selectedMonthOffset === 0 ? 'Rolling 30 days load' : `${avgTssPerWeek} TSS / wk`)}
+            </span>
+          </div>
+          <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
+            <span className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider block">Distance</span>
+            <p className="text-base sm:text-lg font-bold text-cyan-400 font-mono tabular-nums leading-tight">{totalDistKm} km</p>
+            <span className="text-[10px] text-slate-500 block truncate">Distance covered</span>
+          </div>
+          <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
+            <span className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider block">Power (Avg / NP)</span>
+            <p className="text-base sm:text-lg font-bold text-emerald-400 font-mono tabular-nums truncate leading-tight">
+              {avgWattsVal ? `${formatThousand(avgWattsVal)}W` : '—'}
+              <span className="text-slate-500 font-normal text-xs mx-1">/</span>
+              <span className="text-emerald-300">{avgNpVal ? `${formatThousand(avgNpVal)}W` : '—'}</span>
+            </p>
+            <span className="text-[10px] text-slate-500 block truncate">Average / Normalized</span>
+          </div>
+          <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
+            <span className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider block">Avg Heart Rate</span>
+            <p className="text-base sm:text-lg font-bold text-rose-400 font-mono tabular-nums leading-tight">
+              {avgHrVal ? `${formatThousand(avgHrVal)} bpm` : '—'}
+            </p>
+            <span className="text-[10px] text-slate-500 block truncate tabular-nums">{hrActivities.length} sessions with HR</span>
+          </div>
+          <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
+            <span className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider block">Efficiency Factor</span>
+            <p className="text-base sm:text-lg font-bold text-violet-400 font-mono tabular-nums leading-tight">{avgEf}</p>
+            <span className="text-[10px] text-slate-500 block truncate">NP / HR ratio</span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderRiderProfileSection = () => (
+    <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
+      {isLoadingProfile ? (
+        <div className="glass-card p-12 rounded-[2rem] flex flex-col items-center justify-center text-center">
+          <div className="w-10 h-10 rounded-full border-t-2 border-emerald-500 animate-spin mb-4" />
+          <p className="text-[11px] font-black text-slate-400 uppercase tracking-widest">Generating Profile...</p>
+          <p className="text-[9px] text-slate-500 font-medium mt-1">Analyzing performance trends</p>
+        </div>
+      ) : userProfile ? (
+        <div className="space-y-4">
+          {/* Navigation Tabs: DNA / Power Curve / Aerobic Decoupling */}
+          <div className="flex bg-white/[0.02] p-1 rounded-xl border border-white/[0.06] gap-1">
+            <button
+              type="button"
+              onClick={() => setRiderProfileTab("dna")}
+              className={`flex-1 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                riderProfileTab === "dna"
+                  ? "bg-white/10 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              DNA Profile
+            </button>
+            <button
+              type="button"
+              onClick={() => setRiderProfileTab("power")}
+              className={`flex-1 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                riderProfileTab === "power"
+                  ? "bg-white/10 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Power Curve
+            </button>
+            <button
+              type="button"
+              onClick={() => setRiderProfileTab("aerobic")}
+              className={`flex-1 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                riderProfileTab === "aerobic"
+                  ? "bg-white/10 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Aerobic
+            </button>
+          </div>
+
+          {riderProfileTab === "dna" && (
+            <div className="space-y-3 animate-in fade-in duration-200">
+              <div className="bg-white/[0.02] p-4 rounded-xl border border-white/[0.06] space-y-1.5">
+                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Cyclist Archetype
+                </span>
+                <h3 className="text-base font-bold text-white uppercase tracking-tight">
+                  {userProfile.athlete_type}
+                </h3>
+                <p className="text-xs sm:text-[13px] text-slate-300 leading-relaxed font-normal">
+                  {condenseText(userProfile.rider_story, 2) ||
+                    `You possess a strong physiological footprint with high aerobic endurance potential.`}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-2">
+                  <span className="text-[9.5px] font-bold text-slate-300 uppercase tracking-wider block">
+                    Core Strengths
+                  </span>
+                  <div className="space-y-1.5">
+                    {(userProfile.strengths || ["High aerobic volume capacity", "Steady sub-threshold endurance", "Consistent weekly training"]).slice(0, 3).map((s, idx) => (
+                      <div key={idx} className="flex items-center gap-2 text-[11px] text-slate-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <span className="truncate">{condenseBullet(s, 8)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-2">
+                  <span className="text-[9.5px] font-bold text-slate-300 uppercase tracking-wider block">
+                    Focus Areas
+                  </span>
+                  <div className="space-y-1.5">
+                    {(userProfile.areas_for_improvement || ["VO2 max peak power", "Anaerobic repeatability", "High-intensity bursts"]).slice(0, 3).map((a, idx) => (
+                      <div key={idx} className="flex items-center gap-2 text-[11px] text-slate-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
+                        <span className="truncate">{condenseBullet(a, 8)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {userProfile.recommended_focus && (
+                <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1">
+                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Training Focus
+                  </span>
+                  <p className="text-xs text-slate-200 font-medium leading-relaxed">
+                    {condenseText(userProfile.recommended_focus, 1)}
+                  </p>
+                </div>
+              )}
+
+              {(userProfile.effective_methods || userProfile.ineffective_methods) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {userProfile.effective_methods && userProfile.effective_methods.length > 0 && (
+                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1.5">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                        What Works
+                      </span>
+                      <ul className="space-y-1 text-[11px] text-slate-300">
+                        {userProfile.effective_methods.slice(0, 2).map((m, i) => (
+                          <li key={i} className="flex items-start gap-1.5">
+                            <span className="text-emerald-400 shrink-0">•</span>
+                            <span>{condenseBullet(m, 10)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {userProfile.ineffective_methods && userProfile.ineffective_methods.length > 0 && (
+                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1.5">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                        To Avoid
+                      </span>
+                      <ul className="space-y-1 text-[11px] text-slate-300">
+                        {userProfile.ineffective_methods.slice(0, 2).map((m, i) => (
+                          <li key={i} className="flex items-start gap-1.5">
+                            <span className="text-rose-400 shrink-0">•</span>
+                            <span>{condenseBullet(m, 10)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {riderProfileTab === "power" && (
+            <div className="animate-in fade-in duration-200">
+              <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading power curve...</div>}>
+                <RiderPowerCurve
+                  powerCurves={powerCurves || []}
+                  athleteType={userProfile.athlete_type}
+                  ftp={ftp || undefined}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {riderProfileTab === "aerobic" && (
+            <div className="animate-in fade-in duration-200">
+              <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading efficiency chart...</div>}>
+                <AerobicEfficiencyDecouplingChart
+                  activities={activities || []}
+                  ftp={ftp || undefined}
+                />
+              </Suspense>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="glass-card p-10 rounded-[2rem] text-center border border-white/5">
+          <p className="text-xs text-slate-400 font-medium">Not enough data to form an assessment yet.</p>
+        </div>
+      )}
+    </div>
+  );
 
   if (loading && (!activities || activities.length === 0)) return (
     <div className="fixed inset-0 flex flex-col items-center justify-center p-8 bg-transparent">
@@ -3407,79 +3936,266 @@ const App: React.FC = () => {
   if (!creds || (!hasData && syncError)) return (
     <div className="fixed inset-0 flex flex-col p-6 justify-center items-center overflow-y-auto">
       <div className="premium-bg"></div>
-      <div className="glass-card w-full max-w-sm p-6 rounded-[2rem] text-center my-auto">
-        <div className="w-12 h-12 bg-emerald-500/5 rounded-2xl flex items-center justify-center mx-auto mb-3 border border-white/5 shadow-inner">
-          <CyclistIcon size={24} className="text-emerald-400" />
-        </div>
-        <h1 className="text-3xl font-black text-white italic mb-1 tracking-tight">
-          wa<span className="text-emerald-400">TT</span>son
-        </h1>
-        <p className="text-[10px] text-slate-400 uppercase tracking-widest font-bold mb-5">
-          Intelligent Cycling Architecture
-        </p>
-
-        <div className="space-y-3.5">
-          {/* Cloud User Profile & Cross-Device Sync */}
-          <FirebaseAuthCard 
-            currentUser={currentUser} 
-            cloudSyncStatus={cloudSyncStatus} 
-            lastSyncedAt={lastSyncedAt} 
-            compact={true}
-          />
-
-          <div className="flex items-center gap-2 pt-1 pb-0.5">
-            <div className="flex-1 h-px bg-white/10" />
-            <span className="text-[9px] uppercase tracking-widest text-slate-500 font-bold">
-              Intervals.icu Connection
-            </span>
-            <div className="flex-1 h-px bg-white/10" />
-          </div>
-
-          {syncError && (
-            <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl text-[10px] text-rose-400 font-bold leading-tight">
-              {syncError}
+      <div className="glass-card w-full max-w-sm md:max-w-3xl lg:max-w-4xl p-6 md:p-8 lg:p-10 rounded-[2rem] my-auto">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 lg:gap-10 items-center">
+          <div className="md:col-span-6 text-center md:text-left space-y-4">
+            <div className="w-12 h-12 bg-emerald-500/10 rounded-2xl flex items-center justify-center mx-auto md:mx-0 border border-emerald-500/20">
+              <CyclistIcon size={24} className="text-emerald-400" />
             </div>
-          )}
-           <div className="space-y-2">
+            <div>
+              <h1 className="text-3xl md:text-4xl font-black text-white italic mb-1.5 tracking-tight">
+                wa<span className="text-emerald-400">TT</span>son
+              </h1>
+              <p className="text-[11px] text-emerald-400/90 uppercase tracking-widest font-bold">
+                Intelligent Cycling & Endurance Coaching
+              </p>
+            </div>
+            <p className="hidden md:block text-sm text-slate-300 leading-relaxed max-w-md">
+              Sync your Intervals.icu or Strava training log to calibrate weekly volume, inspect ride power intervals, and adapt workouts to your daily readiness.
+            </p>
+            <div className="hidden md:flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 pt-1">
+              <span>Adaptive 7-day schedules</span>
+              <span aria-hidden="true">·</span>
+              <span>Power & decoupling analytics</span>
+              <span aria-hidden="true">·</span>
+              <span>Calendar push sync</span>
+            </div>
+          </div>
+
+          <div className="md:col-span-6 space-y-3.5 text-center">
+            <FirebaseAuthCard
+              currentUser={currentUser}
+              cloudSyncStatus={cloudSyncStatus}
+              lastSyncedAt={lastSyncedAt}
+              compact={true}
+            />
+
+            <div className="flex items-center gap-2 pt-1 pb-0.5">
+              <div className="flex-1 h-px bg-white/10" />
+              <span className="text-[9px] uppercase tracking-widest text-slate-500 font-bold">
+                Training Account Connection
+              </span>
+              <div className="flex-1 h-px bg-white/10" />
+            </div>
+
+            {syncError && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl text-[10px] text-rose-400 font-bold leading-tight">
+                {syncError}
+              </div>
+            )}
+            <div className="space-y-2">
+              <button
+                onClick={() => handleOAuthConnect('strava')}
+                className="w-full bg-orange-600 hover:bg-orange-500 text-white font-bold py-3.5 rounded-xl text-xs uppercase tracking-widest active:scale-95 transition-all shadow-xl cursor-pointer"
+              >
+                Connect Strava
+              </button>
+              <button
+                onClick={() => handleOAuthConnect('intervals')}
+                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3.5 rounded-xl text-xs uppercase tracking-widest active:scale-95 transition-all shadow-xl cursor-pointer"
+              >
+                Connect Intervals.icu
+              </button>
+            </div>
             <button
-              onClick={() => handleOAuthConnect('strava')}
-              className="w-full bg-orange-600 hover:bg-orange-500 text-white font-bold py-3.5 rounded-xl text-xs uppercase tracking-widest active:scale-95 transition-all shadow-xl"
+              onClick={() => loadData({ apiKey: 'demo', athleteId: '0', provider: 'intervals' }, true)}
+              className="w-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-slate-200 font-bold py-3 rounded-xl text-[10px] uppercase tracking-widest active:scale-95 transition-all border border-white/5 cursor-pointer"
             >
-              Connect Strava
-            </button>
-            <button
-              onClick={() => handleOAuthConnect('intervals')}
-              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3.5 rounded-xl text-xs uppercase tracking-widest active:scale-95 transition-all shadow-xl"
-            >
-              Connect Intervals.icu
+              Explore Demo Mode
             </button>
           </div>
-          <button 
-            onClick={() => loadData({ apiKey: 'demo', athleteId: '0', provider: 'intervals' }, true)}
-            className="w-full bg-white/5 text-slate-400 font-bold py-3 rounded-xl text-[10px] uppercase tracking-widest active:scale-95 transition-all border border-white/5"
-          >
-            Explore Demo Mode
-          </button>
         </div>
       </div>
     </div>
   );
 
+  const navItems: { id: 'dashboard' | 'rides' | 'chat' | 'settings'; icon: React.ComponentType<{ size?: number; className?: string }>; label: string }[] = [
+    { id: 'dashboard', icon: LayoutDashboard, label: 'Overview' },
+    { id: 'rides', icon: trainingMode === 'cycling' ? Bike : ActivityIcon, label: trainingMode === 'cycling' ? 'Rides' : 'Training' },
+    { id: 'chat', icon: MessageSquare, label: 'waTTson' },
+    { id: 'settings', icon: User, label: 'Profile' }
+  ];
+
+  const desktopHeaderTitle = activeTab === 'dashboard'
+    ? 'Overview'
+    : activeTab === 'rides'
+      ? (trainingMode === 'cycling' ? 'Rides & Training Plan' : 'Training & Schedule')
+      : activeTab === 'chat'
+        ? 'waTTson Coach'
+        : effectiveDesktopSettingsView === 'rider_profile'
+          ? 'Profile · Rider Assessment'
+          : effectiveDesktopSettingsView === 'ftp'
+            ? 'Profile · Engine Benchmark'
+            : effectiveDesktopSettingsView === 'goal'
+              ? 'Profile · Goal & Ambition'
+              : effectiveDesktopSettingsView === 'training_method'
+                ? 'Profile · Training Setup'
+                : effectiveDesktopSettingsView === 'workout_library'
+                  ? 'Profile · Workout Library'
+                  : 'Profile · App Versions';
+
   return (
-    <div 
-      className="fixed inset-0 sm:inset-auto sm:top-3 sm:bottom-3 sm:left-1/2 sm:-translate-x-1/2 flex flex-col overflow-hidden bg-transparent w-full sm:max-w-xl md:max-w-2xl lg:max-w-3xl sm:rounded-3xl sm:border sm:border-white/10 sm:shadow-[0_25px_60px_rgba(0,0,0,0.8)]" 
+    <div
+      className="fixed inset-0 flex flex-col md:flex-row overflow-hidden bg-transparent w-full"
     >
       <div className="premium-bg"></div>
-      
-      {/* Global Top Bar */}
-      <header className="flex-none flex items-center justify-between pb-3 px-5 bg-transparent border-b border-white/[0.05] z-30" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 14px)' }}>
-        <div className="flex items-center gap-3">
+
+      {/* Desktop & Tablet Sidebar Navigation Rail */}
+      <aside className="hidden md:flex md:w-60 lg:w-64 shrink-0 flex-col border-r border-white/[0.06] bg-[#06090f]/85 backdrop-blur-xl z-30">
+        {/* Brand Header */}
+        <div className="h-16 px-5 flex items-center justify-between border-b border-white/[0.06] shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className="flex items-center gap-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50 rounded-lg"
+          >
+            <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] flex shrink-0 items-center justify-center relative overflow-hidden">
+              <CyclistIcon size={19} className="text-emerald-400" />
+            </div>
+            <span className="text-lg font-bold text-white tracking-tight leading-none whitespace-nowrap">
+              wa<span className="text-emerald-400">TT</span>son
+            </span>
+          </button>
+          {isSyncing && <RotateCcw size={13} className="animate-spin text-emerald-400 shrink-0" />}
+        </div>
+
+        {/* Navigation Links */}
+        <nav aria-label="Primary navigation" className="p-3 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-sm transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50 ${
+                  isActive
+                    ? 'bg-emerald-500/12 border border-emerald-500/25 text-emerald-300 font-semibold'
+                    : 'border border-transparent text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] font-medium'
+                }`}
+              >
+                <Icon size={17} className={isActive ? 'text-emerald-400 shrink-0' : 'text-slate-400 shrink-0'} />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Live Telemetry Snapshot */}
+        <div className="mx-3 mt-2 p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
+            <span>Athlete Snapshot</span>
+            <button
+              type="button"
+              onClick={() => { setActiveTab('settings'); setSettingsView('training_method'); }}
+              className="text-emerald-400 hover:text-emerald-300 capitalize cursor-pointer whitespace-nowrap"
+            >
+              {trainingMode}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-white/[0.05]">
+            <button
+              type="button"
+              onClick={() => { setActiveTab('settings'); setSettingsView('ftp'); }}
+              className="text-left group cursor-pointer"
+            >
+              <span className="text-[10px] text-slate-500 block">FTP</span>
+              <span className="text-sm font-bold text-white font-mono tabular-nums group-hover:text-emerald-400 transition-colors">
+                {ftp ? `${ftp}W` : '—'}
+              </span>
+            </button>
+            <div className="text-left">
+              <span className="text-[10px] text-slate-500 block">Form (TSB)</span>
+              <span className={`text-sm font-bold font-mono tabular-nums ${stats.form >= 5 ? 'text-emerald-400' : stats.form < -25 ? 'text-rose-400' : stats.form < -10 ? 'text-amber-400' : 'text-slate-200'}`}>
+                {stats.form > 0 ? `+${stats.form}` : stats.form}
+              </span>
+            </div>
+            <div className="text-left">
+              <span className="text-[10px] text-slate-500 block">7D Volume</span>
+              <span className="text-sm font-bold text-slate-200 font-mono tabular-nums">
+                {stats.total7DayTime}h
+              </span>
+            </div>
+            <div className="text-left">
+              <span className="text-[10px] text-slate-500 block">7D Load</span>
+              <span className="text-sm font-bold text-emerald-400 font-mono tabular-nums">
+                {stats.total7DayLoad}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Sidebar Quick Tools */}
+        <div className="px-3 mt-3 space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('settings');
+              setSettingsView('workout_library');
+            }}
+            className="w-full min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-white/[0.04] flex items-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <BookOpen size={15} className="text-slate-400 shrink-0" />
+            <span>Workout Library</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRequestChangeModal(true)}
+            className="w-full min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-white/[0.04] flex items-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Sliders size={15} className="text-slate-400 shrink-0" />
+            <span>Plan &amp; Change</span>
+          </button>
+        </div>
+
+        {/* Sidebar Footer Account */}
+        <div className="mt-auto p-3 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('settings');
+              setSettingsView('main');
+            }}
+            className="w-full p-2.5 rounded-xl bg-white/[0.02] hover:bg-white/[0.05] border border-white/[0.06] flex items-center gap-2.5 text-left transition-colors cursor-pointer"
+          >
+            {currentUser?.photoURL ? (
+              <img
+                src={currentUser.photoURL}
+                alt={currentUser.displayName || 'User'}
+                className="w-8 h-8 rounded-lg object-cover border border-emerald-400/40 shrink-0"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center shrink-0">
+                <Cloud size={15} className={currentUser ? 'text-emerald-400' : 'text-slate-400'} />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-white truncate">
+                {currentUser ? (currentUser.displayName || 'Cloud Synced') : 'Cloud Sync'}
+              </p>
+              <p className="text-[10.5px] text-slate-400 truncate">
+                {currentUser ? 'Signed in · Intervals.icu' : 'Sign in to sync'}
+              </p>
+            </div>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col relative overflow-hidden">
+
+      {/* Global Top Bar (Compact Brand on Mobile, Contextual Header on Tablet/Desktop) */}
+      <header className="flex-none flex items-center justify-between pt-[calc(env(safe-area-inset-top)+14px)] md:pt-0 pb-3 md:pb-0 md:h-16 px-5 md:px-6 lg:px-8 bg-transparent border-b border-white/[0.05] z-30">
+        {/* Mobile Brand Zone */}
+        <div className="flex md:hidden items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-white/[0.03] border border-white/[0.08] flex flex-shrink-0 items-center justify-center relative overflow-hidden">
              {isSyncing && <div className="absolute inset-0 bg-emerald-500/20 animate-pulse" />}
              {activeTab === 'chat' ? <Bot size={20} className="text-emerald-400" /> : <CyclistIcon size={21} className="text-emerald-400" />}
           </div>
           <div className="flex items-center gap-2">
-            <h2 className="text-lg font-bold text-white tracking-tight leading-none">
+            <h2 className="text-lg font-bold text-white tracking-tight leading-none whitespace-nowrap">
               wa<span className="text-emerald-400">TT</span>son
             </h2>
             {isSyncing && (
@@ -3487,8 +4203,15 @@ const App: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Tablet/Desktop Contextual Header Title */}
+        <div className="hidden md:flex items-center gap-3 min-w-0">
+          <h1 className="text-base lg:text-lg font-bold text-white tracking-tight whitespace-nowrap truncate">
+            {desktopHeaderTitle}
+          </h1>
+        </div>
         
-        <div className="flex justify-end gap-2 items-center">
+        <div className="flex justify-end gap-2 items-center shrink-0">
           {activeTab === 'chat' && (
             <button 
               onClick={() => { 
@@ -3515,14 +4238,14 @@ const App: React.FC = () => {
                   setTimeout(() => setConfirmClear(false), 3000);
                 }
               }}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-[10px] font-semibold uppercase tracking-wider transition-all active:scale-95 cursor-pointer ${
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-[11px] font-semibold uppercase tracking-wider transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
                 confirmClear 
                 ? 'bg-rose-500/20 border-rose-500/40 text-rose-300' 
                 : 'bg-white/[0.02] border-white/[0.08] text-slate-400 hover:text-rose-300 hover:border-rose-500/30'
               }`}
               title="Clear chat conversation"
             >
-              {confirmClear ? 'Confirm' : 'Clear'}
+              {confirmClear ? 'Confirm Clear' : 'Clear'}
             </button>
           )}
 
@@ -3533,27 +4256,29 @@ const App: React.FC = () => {
                   setActiveTab('settings');
                   setSettingsView('workout_library');
                 }}
-                className="w-11 h-11 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition-all cursor-pointer"
+                className="min-w-[44px] h-10 md:h-10 md:px-3.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center gap-2 text-slate-300 hover:text-white active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
                 title="Workout Library"
                 aria-label="Workout Library"
               >
-                <BookOpen size={17} />
+                <BookOpen size={16} />
+                <span className="hidden lg:inline text-xs font-medium">Library</span>
               </button>
               <button 
                 onClick={() => { setSuggestion(null); loadData(creds!); }}
                 disabled={isSyncing}
-                className="w-11 h-11 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center text-slate-300 hover:text-emerald-400 active:scale-95 transition-all cursor-pointer"
+                className="min-w-[44px] h-10 md:h-10 md:px-3.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center gap-2 text-slate-300 hover:text-emerald-400 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
                 title="Refresh Intervals Data"
                 aria-label="Refresh Intervals Data"
               >
-                <RefreshCw size={17} className={isSyncing ? 'animate-spin text-emerald-400' : ''} />
+                <RefreshCw size={16} className={isSyncing ? 'animate-spin text-emerald-400' : ''} />
+                <span className="hidden lg:inline text-xs font-medium">{isSyncing ? 'Syncing' : 'Sync'}</span>
               </button>
               <button 
                 onClick={() => {
                   setActiveTab('settings');
                   setSettingsView('main');
                 }}
-                className="h-11 min-w-[44px] px-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center gap-2 text-slate-300 hover:text-white active:scale-95 transition-all cursor-pointer"
+                className="md:hidden h-10 min-w-[44px] px-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] flex items-center justify-center gap-2 text-slate-300 hover:text-white active:scale-95 transition-all cursor-pointer shrink-0"
                 title={currentUser ? `Cloud Sync: ${currentUser.displayName || currentUser.email}` : "Cloud Profile (Sign In)"}
                 aria-label="Profile & Cloud Sync"
               >
@@ -3567,9 +4292,6 @@ const App: React.FC = () => {
                 ) : (
                   <Cloud size={17} className={currentUser ? "text-emerald-400" : "text-slate-300"} />
                 )}
-                {currentUser && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                )}
               </button>
             </>
           )}
@@ -3577,7 +4299,7 @@ const App: React.FC = () => {
       </header>
 
       {syncError && hasData && (
-        <div className="mx-4 mt-2 p-2.5 bg-rose-500/10 border border-rose-500/20 rounded-xl flex items-center justify-between text-xs text-rose-300">
+        <div className="mx-4 md:mx-6 lg:mx-8 mt-2 p-2.5 bg-rose-500/10 border border-rose-500/20 rounded-xl flex items-center justify-between text-xs text-rose-300">
           <div className="flex items-center gap-2 overflow-hidden">
             <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
             <span className="text-[11px] truncate">{syncError}</span>
@@ -3604,72 +4326,72 @@ const App: React.FC = () => {
 
         {/* Dashboard Tab */}
         <div 
-          className={`flex-1 hide-scrollbar scroll-smooth overflow-y-auto px-4 pt-3.5 pb-28 ${activeTab === 'dashboard' ? 'flex flex-col space-y-3.5' : 'hidden'}`}
+          className={`flex-1 custom-scrollbar scroll-smooth overflow-y-auto px-4 md:px-6 lg:px-8 pt-3.5 md:pt-6 pb-28 md:pb-8 ${activeTab === 'dashboard' ? 'flex flex-col' : 'hidden'}`}
         >
-            
-            {/* Section 1: Target Goal */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                  Target Goal
-                </span>
-              </div>
-              
-              <div 
-                onClick={() => { setActiveTab('settings'); setSettingsView('goal'); }}
-                className="px-3.5 py-2.5 rounded-2xl border border-white/[0.06] flex items-center justify-between gap-3 bg-white/[0.02] hover:border-white/10 hover:bg-white/[0.05] cursor-pointer transition-all active:scale-[0.99]"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-6 h-6 rounded-lg bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-slate-300 shrink-0">
-                    <Target size={12} />
-                  </div>
-                  <h2 className="text-xs font-medium text-slate-200 tracking-tight truncate">
-                    "{userGoal || 'Define your primary training goal'}"
-                  </h2>
+          <div className="max-w-6xl mx-auto w-full space-y-4 md:space-y-6">
+            {/* Top Row: Target Goal & Performance Metrics */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 md:gap-5 items-stretch">
+              {/* Target Goal */}
+              <div className="lg:col-span-5 flex flex-col space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Target Goal
+                  </span>
                 </div>
-                <ChevronRight size={13} className="text-slate-600 shrink-0" />
+                <div 
+                  onClick={() => { setActiveTab('settings'); setSettingsView('goal'); }}
+                  className="flex-1 px-4 py-3 rounded-2xl border border-white/[0.06] flex items-center justify-between gap-3 bg-white/[0.02] hover:border-white/15 hover:bg-white/[0.04] cursor-pointer transition-all active:scale-[0.99]"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-emerald-400 shrink-0">
+                      <Target size={15} />
+                    </div>
+                    <h2 className="text-xs md:text-sm font-medium text-slate-200 tracking-tight truncate">
+                      "{userGoal || 'Define your primary training goal'}"
+                    </h2>
+                  </div>
+                  <ChevronRight size={14} className="text-slate-500 shrink-0" />
+                </div>
+              </div>
+
+              {/* Performance Metrics Strip */}
+              <div className="lg:col-span-7 flex flex-col space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Performance Metrics
+                  </span>
+                </div>
+                <div className="flex-1 p-3 md:px-4 md:py-3.5 rounded-2xl border border-white/[0.06] bg-white/[0.02] flex items-center">
+                  <div className="grid grid-cols-5 gap-1 md:gap-2 divide-x divide-white/[0.06] w-full">
+                    <div className="flex flex-col items-center justify-center text-center px-1">
+                      <span className="text-[8.5px] md:text-[10px] font-medium uppercase text-slate-400 tracking-wider">Fitness</span>
+                      <span className="text-sm md:text-lg font-semibold text-cyan-400 font-mono tabular-nums mt-0.5">{stats.ctl}</span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center text-center px-1">
+                      <span className="text-[8.5px] md:text-[10px] font-medium uppercase text-slate-400 tracking-wider">Fatigue</span>
+                      <span className="text-sm md:text-lg font-semibold text-amber-400 font-mono tabular-nums mt-0.5">{stats.atl}</span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center text-center px-1">
+                      <span className="text-[8.5px] md:text-[10px] font-medium uppercase text-slate-400 tracking-wider">Form</span>
+                      <span className={`text-sm md:text-lg font-semibold font-mono tabular-nums mt-0.5 ${stats.form >= 5 ? 'text-emerald-400' : stats.form < -25 ? 'text-rose-400' : stats.form < -10 ? 'text-amber-400' : 'text-slate-200'}`}>
+                        {stats.form > 0 ? `+${stats.form}` : stats.form}
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center text-center px-1">
+                      <span className="text-[8.5px] md:text-[10px] font-medium uppercase text-slate-400 tracking-wider">7D Time</span>
+                      <span className="text-sm md:text-lg font-semibold text-slate-100 font-mono tabular-nums mt-0.5">{stats.total7DayTime}h</span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center text-center px-1">
+                      <span className="text-[8.5px] md:text-[10px] font-medium uppercase text-slate-400 tracking-wider">7D Load</span>
+                      <span className="text-sm md:text-lg font-semibold text-emerald-400 font-mono tabular-nums mt-0.5">{stats.total7DayLoad}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
-            {/* Section 2: Performance Metrics */}
-            <div className="space-y-1.5 pt-0.5">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                  Performance Metrics
-                </span>
-              </div>
-
-              {/* Unified 5-Metric Strip */}
-              <div className="p-3 rounded-2xl border border-white/[0.06] bg-white/[0.02]">
-                <div className="grid grid-cols-5 gap-1 divide-x divide-white/[0.06]">
-                  <div className="flex flex-col items-center justify-center text-center px-1">
-                    <span className="text-[8px] font-medium uppercase text-slate-400 tracking-wider">Fitness</span>
-                    <span className="text-sm font-semibold text-cyan-400 font-mono mt-0.5">{stats.ctl}</span>
-                  </div>
-                  <div className="flex flex-col items-center justify-center text-center px-1">
-                    <span className="text-[8px] font-medium uppercase text-slate-400 tracking-wider">Fatigue</span>
-                    <span className="text-sm font-semibold text-amber-400 font-mono mt-0.5">{stats.atl}</span>
-                  </div>
-                  <div className="flex flex-col items-center justify-center text-center px-1">
-                    <span className="text-[8px] font-medium uppercase text-slate-400 tracking-wider">Form</span>
-                    <span className={`text-sm font-semibold font-mono mt-0.5 ${stats.form >= 5 ? 'text-emerald-400' : stats.form < -25 ? 'text-rose-400' : stats.form < -10 ? 'text-amber-400' : 'text-slate-200'}`}>
-                      {stats.form > 0 ? `+${stats.form}` : stats.form}
-                    </span>
-                  </div>
-                  <div className="flex flex-col items-center justify-center text-center px-1">
-                    <span className="text-[8px] font-medium uppercase text-slate-400 tracking-wider">7D Time</span>
-                    <span className="text-sm font-semibold text-slate-100 font-mono mt-0.5">{stats.total7DayTime}h</span>
-                  </div>
-                  <div className="flex flex-col items-center justify-center text-center px-1">
-                    <span className="text-[8px] font-medium uppercase text-slate-400 tracking-wider">7D Load</span>
-                    <span className="text-sm font-semibold text-emerald-400 font-mono mt-0.5">{stats.total7DayLoad}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Section: Insights */}
-            <div className="space-y-1.5 pt-0.5">
+            {/* Mobile-only Compact Insights Trigger */}
+            <div className="md:hidden space-y-1.5">
               <div 
                 onClick={() => setShowInsights(true)}
                 className="px-3.5 py-2.5 rounded-2xl border border-white/[0.06] flex items-center justify-between gap-3 bg-white/[0.02] hover:border-white/10 hover:bg-white/[0.05] cursor-pointer transition-all active:scale-[0.99]"
@@ -3678,127 +4400,166 @@ const App: React.FC = () => {
                   <div className="w-6 h-6 rounded-lg bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-slate-300 shrink-0">
                     <TrendingUp size={12} />
                   </div>
-                  <div>
-                    <h2 className="text-xs font-semibold text-slate-200 tracking-tight">
-                      Insights
-                    </h2>
-                  </div>
+                  <h2 className="text-xs font-semibold text-slate-200 tracking-tight">
+                    Insights
+                  </h2>
                 </div>
                 <ChevronRight size={13} className="text-slate-600 shrink-0" />
               </div>
             </div>
 
-            {/* Section 3: Next Workout */}
-            <div className="space-y-1.5 pt-0.5">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                  Next Workout
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {/* Visual indicator when plan is updating or updated */}
-                {isPlanUpdating && (
-                  <PlanUpdateProgressCard
-                    progress={planUpdateProgress}
-                    lastAppliedTweak={lastAppliedTweak}
-                  />
-                )}
-
-                {!isPlanUpdating && showTweakSuccessNotice && lastAppliedTweak && (
-                  <div className="p-2.5 px-3 rounded-2xl border border-emerald-500/20 bg-[#0b0e14]/90 flex items-center justify-between gap-2 animate-in fade-in duration-300">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-5 h-5 rounded-md bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
-                        <Check size={11} className="stroke-[3]" />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[8px] font-semibold uppercase tracking-wider text-emerald-400 block leading-none">Plan Updated</span>
-                        <p className="text-[10px] font-medium text-slate-200 truncate mt-0.5">
-                          "{lastAppliedTweak}"
-                        </p>
-                      </div>
-                    </div>
+            {/* Main 2-Column Workspace: Workouts & Latest Activity on Left, Inline Insights on Right */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Primary Column */}
+              <div className="lg:col-span-7 space-y-5">
+                {/* Next Workout */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Next Workout
+                    </span>
                     <button
-                      onClick={() => setShowTweakSuccessNotice(false)}
-                      className="p-1 text-slate-500 hover:text-white shrink-0"
+                      type="button"
+                      onClick={() => setActiveTab('rides')}
+                      className="hidden md:inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer"
                     >
-                      <X size={11} />
+                      <span>View schedule</span>
+                      <ChevronRight size={13} />
                     </button>
                   </div>
-                )}
 
-                {/* Next Ride Card */}
-                {nextRideFromPlan ? (() => {
-                  const isTodayRide = nextRideFromPlan.date.toDateString() === new Date().toDateString();
-                  const nextSyncInfo = getPlannedWorkoutSyncInfo({
-                    focus: nextRideFromPlan.day.focus,
-                    durationMinutes: nextRideFromPlan.day.duration_target,
-                    intensity: nextRideFromPlan.day.intensity,
-                    workoutSteps: nextRideFromPlan.day.workout_steps,
-                    isAdditionalSession: nextRideFromPlan.day.isAdditionalSession,
-                    sessionSlot: nextRideFromPlan.day.sessionSlot
-                  }, nextRideFromPlan.date);
-                  return (
-                    <SuggestedWorkoutCard 
-                      day={nextRideFromPlan.day}
-                      date={nextRideFromPlan.date}
-                      absoluteIndex={nextRideFromPlan.absoluteIndex ?? 0}
-                      intervalsSyncStatus={nextSyncInfo.status}
-                      onClick={(day) => {
-                        setSyncErrorInApp(null);
-                        setSyncSuccessInApp(null);
-                        setSelectedSuggestedDay(day);
-                        setSelectedSuggestedDate(nextRideFromPlan.date);
-                      }}
-                      onRemove={(day) => handleRemoveWorkout(nextRideFromPlan.date, day)}
-                      onReplace={(day) => handleReplaceWorkout(day, nextRideFromPlan.date)}
-                      isToday={isTodayRide}
-                    />
-                  );
-                })() : null}
-              </div>
-            </div>
+                  <div className="space-y-2">
+                    {isPlanUpdating && (
+                      <PlanUpdateProgressCard
+                        progress={planUpdateProgress}
+                        lastAppliedTweak={lastAppliedTweak}
+                      />
+                    )}
 
-            {/* Section 4: Latest Ride */}
-            {lastActivity && (
-              <div className="space-y-1.5 pt-0.5">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                    Latest Activity
-                  </span>
+                    {!isPlanUpdating && showTweakSuccessNotice && lastAppliedTweak && (
+                      <div className="p-2.5 px-3 rounded-2xl border border-emerald-500/20 bg-[#0b0e14]/90 flex items-center justify-between gap-2 animate-in fade-in duration-300">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-5 h-5 rounded-md bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
+                            <Check size={11} className="stroke-[3]" />
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-[8px] font-semibold uppercase tracking-wider text-emerald-400 block leading-none">Plan Updated</span>
+                            <p className="text-[10px] font-medium text-slate-200 truncate mt-0.5">
+                              "{lastAppliedTweak}"
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => setShowTweakSuccessNotice(false)}
+                          className="p-1 text-slate-500 hover:text-white shrink-0"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    )}
+
+                    {nextRideFromPlan ? (() => {
+                      const isTodayRide = nextRideFromPlan.date.toDateString() === new Date().toDateString();
+                      const nextSyncInfo = getPlannedWorkoutSyncInfo({
+                        focus: nextRideFromPlan.day.focus,
+                        durationMinutes: nextRideFromPlan.day.duration_target,
+                        intensity: nextRideFromPlan.day.intensity,
+                        workoutSteps: nextRideFromPlan.day.workout_steps,
+                        isAdditionalSession: nextRideFromPlan.day.isAdditionalSession,
+                        sessionSlot: nextRideFromPlan.day.sessionSlot
+                      }, nextRideFromPlan.date);
+                      return (
+                        <SuggestedWorkoutCard 
+                          day={nextRideFromPlan.day}
+                          date={nextRideFromPlan.date}
+                          absoluteIndex={nextRideFromPlan.absoluteIndex ?? 0}
+                          intervalsSyncStatus={nextSyncInfo.status}
+                          onClick={(day) => {
+                            setSyncErrorInApp(null);
+                            setSyncSuccessInApp(null);
+                            setSelectedSuggestedDay(day);
+                            setSelectedSuggestedDate(nextRideFromPlan.date);
+                          }}
+                          onRemove={(day) => handleRemoveWorkout(nextRideFromPlan.date, day)}
+                          onReplace={(day) => handleReplaceWorkout(day, nextRideFromPlan.date)}
+                          isToday={isTodayRide}
+                        />
+                      );
+                    })() : null}
+                  </div>
                 </div>
 
-                <ActivityCard 
-                  activity={lastActivity}
-                  onClick={(act) => setSelectedActivity(act)}
-                  isToday={new Date(lastActivity.start_date_local).toDateString() === new Date().toDateString()}
-                  highlightGreen={true}
-                />
-              </div>
-            )}
+                {/* Latest Activity */}
+                {lastActivity && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Latest Activity
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedActivity(lastActivity)}
+                        className="hidden md:inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <span>Analyze session</span>
+                        <ChevronRight size={13} />
+                      </button>
+                    </div>
 
+                    <ActivityCard 
+                      activity={lastActivity}
+                      onClick={(act) => setSelectedActivity(act)}
+                      isToday={new Date(lastActivity.start_date_local).toDateString() === new Date().toDateString()}
+                      highlightGreen={true}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Right Secondary Column: Inline Training Insights on Tablet & Desktop */}
+              <div
+                className="hidden md:block lg:col-span-5 bg-white/[0.02] border border-white/[0.07] rounded-2xl p-4 lg:p-5 space-y-3"
+                onWheel={handleWheel}
+              >
+                <div className="flex items-center justify-between pb-2.5 border-b border-white/[0.06]">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                      <TrendingUp size={14} />
+                    </div>
+                    <h2 className="text-sm font-bold text-white tracking-tight">Training Insights</h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('chat')}
+                    className="text-xs font-medium text-slate-400 hover:text-emerald-400 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Ask coach
+                  </button>
+                </div>
+                {renderInsightsContent('inline')}
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Rides Tab */}
-        {/* Rides Tab */}
         <div 
-          className={`flex-1 hide-scrollbar scroll-smooth overflow-y-auto px-4 pt-3.5 pb-28 ${activeTab === 'rides' ? 'flex flex-col' : 'hidden'}`}
+          className={`flex-1 custom-scrollbar scroll-smooth overflow-y-auto px-4 md:px-6 lg:px-8 pt-3.5 md:pt-6 pb-28 md:pb-8 ${activeTab === 'rides' ? 'flex flex-col' : 'hidden'}`}
         >
-          <div className="flex flex-col pt-1 pb-2 space-y-3">
-            {/* Integrated Training Plan Section */}
-            <div className="flex flex-col space-y-3 relative">
-              {/* Planned Upcoming Sessions */}
+          <div className="max-w-6xl mx-auto w-full flex flex-col lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start pt-1 pb-2 space-y-4 lg:space-y-0">
+            {/* Integrated Training Plan Section (Sticky Left Column on Desktop) */}
+            <div className="lg:col-span-5 lg:sticky lg:top-0 flex flex-col space-y-3 relative">
               {(ridesSections.sortedFutureItems.length > 0 || ridesSections.sortedTomorrowItems.length > 0 || ridesSections.sortedTodayItems.length > 0 || isPlanUpdating) ? (
-                <div className="flex flex-col space-y-2.5 pt-0.5">
+                <div className="flex flex-col space-y-2.5 pt-0.5 md:bg-white/[0.02] md:border md:border-white/[0.06] md:rounded-2xl md:p-4">
                   {/* Header & Request Change */}
-                  <div className="flex flex-wrap items-center justify-center gap-2 px-1">
+                  <div className="flex flex-wrap items-center justify-center md:justify-between gap-2 px-1 md:px-0">
                     <button
                       onClick={() => setIsOtherFutureExpanded(!isOtherFutureExpanded)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white/[0.02] hover:bg-white/[0.05] border border-white/[0.08] text-slate-300 hover:text-white text-[9.5px] font-semibold uppercase tracking-wider rounded-lg shrink-0 whitespace-nowrap transition-all cursor-pointer active:scale-95"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white/[0.02] hover:bg-white/[0.05] border border-white/[0.08] text-slate-300 hover:text-white text-[10px] font-semibold uppercase tracking-wider rounded-lg shrink-0 whitespace-nowrap transition-all cursor-pointer active:scale-95"
                     >
                       <span>Upcoming Plan</span>
                       {ridesSections.sortedFutureItems.length > 0 && (
-                        <span className="px-1.5 py-0.2 bg-blue-500/15 text-blue-300 rounded text-[8px] font-mono">
+                        <span className="px-1.5 py-0.2 bg-blue-500/15 text-blue-300 rounded text-[9px] font-mono tabular-nums">
                           +{ridesSections.sortedFutureItems.length}
                         </span>
                       )}
@@ -3808,16 +4569,14 @@ const App: React.FC = () => {
                     </button>
 
                     <div className="flex items-center gap-1.5">
-
-
                       <button
                         onClick={() => {
                           setShowRequestChangeModal(true);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 text-emerald-300 text-[9.5px] font-semibold uppercase tracking-wider transition-all flex items-center gap-1.5 active:scale-95 shrink-0 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 text-emerald-300 text-[10px] font-semibold uppercase tracking-wider transition-all flex items-center gap-1.5 active:scale-95 shrink-0 whitespace-nowrap cursor-pointer"
                       >
-                        <Sparkles size={10} className="text-emerald-400" />
-                        <span>Plan & Change</span>
+                        <Sparkles size={11} className="text-emerald-400" />
+                        <span>Plan &amp; Change</span>
                       </button>
                     </div>
                   </div>
@@ -3848,12 +4607,12 @@ const App: React.FC = () => {
                     });
                     const total = upcomingPlannedWorkouts.length;
                     return (
-                      <div className="flex items-center justify-between px-1.5 text-[10px] text-slate-400">
+                      <div className="flex items-center justify-between px-1.5 md:px-0.5 text-[10.5px] text-slate-400">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="inline-flex items-center gap-1 font-medium text-slate-400">
-                            <CheckCircle2 size={10} className={pushedCount === total ? 'text-emerald-400/75' : 'text-slate-500'} />
+                            <CheckCircle2 size={11} className={pushedCount === total ? 'text-emerald-400/75' : 'text-slate-500'} />
                             <span>
-                              <span className="text-slate-300 font-semibold font-mono">{pushedCount}/{total}</span> on Intervals
+                              <span className="text-slate-300 font-semibold font-mono tabular-nums">{pushedCount}/{total}</span> on Intervals
                             </span>
                           </span>
                           {outdatedCount > 0 && (
@@ -3866,7 +4625,7 @@ const App: React.FC = () => {
                           type="button"
                           onClick={() => refreshIntervalsPlannedWorkouts()}
                           disabled={isRefreshingCalendarStatus}
-                          className="inline-flex items-center gap-1 text-[10px] text-slate-500 hover:text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 hover:text-slate-300 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                           title="Re-check Intervals.icu calendar"
                         >
                           <RefreshCw size={10} className={isRefreshingCalendarStatus ? 'animate-spin' : ''} />
@@ -3877,7 +4636,6 @@ const App: React.FC = () => {
                   })()}
 
                   <div className="space-y-2 pt-0.5">
-                    {/* Plan Updating Indicator */}
                     {isPlanUpdating && (
                       <PlanUpdateProgressCard
                         progress={planUpdateProgress}
@@ -3885,7 +4643,6 @@ const App: React.FC = () => {
                       />
                     )}
                     
-                    {/* Far Future Rides (Expanded) */}
                     {isOtherFutureExpanded && ridesSections.sortedFutureItems.length > 0 && (
                       <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="space-y-2 overflow-hidden">
                         {ridesSections.sortedFutureItems.map((item) => {
@@ -3913,8 +4670,6 @@ const App: React.FC = () => {
                         })}
                       </motion.div>
                     )}
-
-
 
                     {ridesSections.sortedTomorrowItems.length > 0 && (
                       <div className="space-y-2 pt-0.5">
@@ -3944,11 +4699,10 @@ const App: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Today Rides */}
                     {ridesSections.sortedTodayItems.length > 0 && (
                       <div className="flex flex-col space-y-1.5">
                         <div className="flex items-center justify-between px-1">
-                          <span className="text-[9.5px] font-semibold uppercase tracking-wider text-emerald-400">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
                             Today
                           </span>
                         </div>
@@ -3998,78 +4752,77 @@ const App: React.FC = () => {
                     <h3 className="text-xs font-semibold text-white">No 7-Day Plan Active</h3>
                     <p className="text-[11px] text-slate-400 mt-0.5">Generate a fast personalized training plan for the coming 7 days.</p>
                   </div>
-                
-
                 </div>
               )}
             </div>
             
-            {/* Past Section / Training History */}
-            <div ref={todayAndPastContainerRef} className="flex flex-col space-y-2.5 pt-2">
+            {/* Past Section / Training History (Right Column on Desktop) */}
+            <div ref={todayAndPastContainerRef} className="lg:col-span-7 flex flex-col space-y-2.5 pt-2 lg:pt-0">
               {ridesSections.sortedPastItems.length > 0 && (
                 <div className="flex flex-col space-y-2.5">
                   <div className="flex items-center justify-between px-1 pb-0.5">
-                    <span className="text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Training History
                     </span>
-                    <span className="text-[9px] font-medium text-slate-500 uppercase tracking-wider">
+                    <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wider tabular-nums">
                       {visiblePastCount < ridesSections.sortedPastItems.filter(i => !i.isRestDay).length 
                         ? `Showing ${Math.min(visiblePastCount, ridesSections.sortedPastItems.filter(i => !i.isRestDay).length)} of ${ridesSections.sortedPastItems.filter(i => !i.isRestDay).length} Sessions`
                         : `${ridesSections.sortedPastItems.filter(i => !i.isRestDay).length} Sessions`}
                     </span>
                   </div>
 
-                  {ridesSections.sortedPastItems.slice(0, visiblePastCount).map((item, idx, arr) => {
-                    const prevItem = idx > 0 ? arr[idx - 1] : null;
-                    let showMonthHeader = false;
-                    let monthLabel = '';
-                    const itemMonth = item.date.toLocaleString('default', { month: 'long', year: 'numeric' });
-                    const prevMonth = prevItem ? prevItem.date.toLocaleString('default', { month: 'long', year: 'numeric' }) : '';
-                    if (itemMonth !== prevMonth && idx > 0) { 
-                      showMonthHeader = true;
-                      monthLabel = itemMonth.toUpperCase();
-                    }
-                    
-                    return (
-                      <React.Fragment key={item.key}>
-                        {showMonthHeader && (
-                          <div className="flex items-center gap-3 px-1 pt-3 pb-0.5">
-                            <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
-                              {monthLabel}
-                            </span>
-                            <div className="flex-1 h-px bg-white/[0.05]" />
-                          </div>
-                        )}
-                        {item.activityData && (
-                          <ActivityCard 
-                            activity={item.activityData} 
-                            onClick={setSelectedActivity} 
-                          />
-                        )}
-                        {item.isRestDay && item.dayData && (
-                          <SuggestedWorkoutCard 
-                            key={item.key}
-                            day={item.dayData}
-                            date={item.date}
-                            onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }}
-                            isToday={false}
-                          />
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2 gap-2.5">
+                    {ridesSections.sortedPastItems.slice(0, visiblePastCount).map((item, idx, arr) => {
+                      const prevItem = idx > 0 ? arr[idx - 1] : null;
+                      let showMonthHeader = false;
+                      let monthLabel = '';
+                      const itemMonth = item.date.toLocaleString('default', { month: 'long', year: 'numeric' });
+                      const prevMonth = prevItem ? prevItem.date.toLocaleString('default', { month: 'long', year: 'numeric' }) : '';
+                      if (itemMonth !== prevMonth && idx > 0) { 
+                        showMonthHeader = true;
+                        monthLabel = itemMonth.toUpperCase();
+                      }
+                      
+                      return (
+                        <React.Fragment key={item.key}>
+                          {showMonthHeader && (
+                            <div className="col-span-full flex items-center gap-3 px-1 pt-3 pb-0.5">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                {monthLabel}
+                              </span>
+                              <div className="flex-1 h-px bg-white/[0.05]" />
+                            </div>
+                          )}
+                          {item.activityData && (
+                            <ActivityCard 
+                              activity={item.activityData} 
+                              onClick={setSelectedActivity} 
+                            />
+                          )}
+                          {item.isRestDay && item.dayData && (
+                            <SuggestedWorkoutCard 
+                              key={item.key}
+                              day={item.dayData}
+                              date={item.date}
+                              onClick={(day) => { setSyncErrorInApp(null); setSyncSuccessInApp(null); setSelectedSuggestedDay(day); setSelectedSuggestedDate(item.date); }}
+                              isToday={false}
+                            />
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
 
-                  {/* Load More Rides Button */}
                   {ridesSections.sortedPastItems.length > visiblePastCount && (
                     <div className="pt-2 pb-6 flex flex-col items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setVisiblePastCount(prev => prev + 25)}
-                        className="w-full py-2.5 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] active:scale-[0.99] border border-white/[0.08] hover:border-emerald-500/40 text-[11px] font-semibold text-slate-200 hover:text-white transition-all flex items-center justify-center gap-2 shadow-sm group"
+                        className="w-full py-2.5 px-4 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] active:scale-[0.99] border border-white/[0.08] hover:border-emerald-500/40 text-xs font-semibold text-slate-200 hover:text-white transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                       >
-                        <ChevronDown size={14} className="text-emerald-400 group-hover:translate-y-0.5 transition-transform" />
+                        <ChevronDown size={14} className="text-emerald-400 transition-transform" />
                         <span>{trainingMode === 'cycling' ? 'Load More Rides (+25)' : 'Load More Training (+25)'}</span>
-                        <span className="text-[10px] text-slate-500 font-mono">
+                        <span className="text-[10px] text-slate-500 font-mono tabular-nums">
                           (Showing {Math.min(visiblePastCount, ridesSections.sortedPastItems.length)} of {ridesSections.sortedPastItems.length})
                         </span>
                       </button>
@@ -4077,7 +4830,7 @@ const App: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setVisiblePastCount(ridesSections.sortedPastItems.length)}
-                          className="text-[10px] text-slate-500 hover:text-emerald-400 transition-colors py-0.5"
+                          className="text-[11px] text-slate-500 hover:text-emerald-400 transition-colors py-0.5 cursor-pointer"
                         >
                           Load all {ridesSections.sortedPastItems.length} {trainingMode === 'cycling' ? 'rides' : 'sessions'}
                         </button>
@@ -4123,12 +4876,228 @@ const App: React.FC = () => {
           />
         </div>
 
-        {/* Settings Tab */}
+        {/* Settings / Profile Tab (Mobile drill-down, Tablet/Desktop Master-Detail) */}
         <div 
-          className={`flex-1 hide-scrollbar scroll-smooth overflow-y-auto px-4 pt-4 pb-28 ${activeTab === 'settings' ? 'flex flex-col' : 'hidden'}`}
+          className={`flex-1 custom-scrollbar scroll-smooth overflow-y-auto px-4 md:px-6 lg:px-8 pt-4 md:pt-6 pb-28 md:pb-8 ${activeTab === 'settings' ? 'flex flex-col' : 'hidden'}`}
         >
-              {settingsView === "main" ? null : (
-                <div className="flex items-center gap-2.5 pb-3 px-1 border-b border-white/[0.06] mb-3">
+          <div className="max-w-6xl mx-auto w-full md:grid md:grid-cols-12 md:gap-6 md:items-start">
+            {/* Left Settings Rail (Always shown on md+, shown only on 'main' on mobile) */}
+            <div className={`md:col-span-5 lg:col-span-4 ${settingsView === 'main' ? 'flex flex-col gap-3.5' : 'hidden md:flex md:flex-col md:gap-3.5'}`}>
+              <FirebaseAuthCard 
+                currentUser={currentUser} 
+                cloudSyncStatus={cloudSyncStatus} 
+                lastSyncedAt={lastSyncedAt}
+                compact={true}
+              />
+
+              {/* Section 1: Performance Benchmarks */}
+              <div className="space-y-1.5">
+                <div className="px-1 flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Performance Benchmarks
+                  </span>
+                </div>
+
+                <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
+                  <button 
+                    onClick={() => setSettingsView("rider_profile")}
+                    className={`w-full p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'rider_profile'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-violet-500/10 border border-violet-500/20 flex items-center justify-center text-violet-400 shrink-0">
+                        <User size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Rider Profile</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium truncate">Assessment &amp; Phenotype</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className="text-[10px] font-semibold text-violet-300/90">Assessment</span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+
+                  <button 
+                    onClick={() => setSettingsView("goal")}
+                    className={`w-full p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'goal'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
+                        <Target size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Primary Ambition</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium italic truncate max-w-[190px]">
+                          "{userGoal.replace(/^[\s"'|\\]+|[\s"'|\\]+$/g, '').replace(/\\"/g, '"').trim() || 'Improve cycling performance'}"
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className="text-[10px] font-semibold text-slate-400">Edit</span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+
+                  <button 
+                    onClick={() => setSettingsView("ftp")}
+                    className={`w-full p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'ftp'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
+                        <Zap size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Engine Benchmark</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium">Functional Threshold Power</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className="font-mono font-bold text-xs text-emerald-400 tabular-nums">
+                        {ftp ? `${ftp}W` : "Set FTP"}
+                      </span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Section 2: Training Engine & Catalog */}
+              <div className="space-y-1.5">
+                <div className="px-1 flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Training Engine &amp; Library
+                  </span>
+                </div>
+
+                <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
+                  <button 
+                    onClick={() => setSettingsView("training_method")}
+                    className={`w-full p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'training_method'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400 shrink-0">
+                        <Settings size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Training Setup</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium capitalize truncate max-w-[190px]">
+                          {trainingMethodology.replace("_", " ")} · {trainingMode}{supplementaryDisciplines.length > 0 ? ` · +${supplementaryDisciplines.length} extra` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className="text-[10px] font-semibold text-slate-300">Configure</span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+
+                  <button 
+                    onClick={() => setSettingsView("workout_library")}
+                    className={`w-full p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'workout_library'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400 shrink-0">
+                        <BookOpen size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Workout Library</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium">Curated Intervals &amp; Catalog</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className="text-[10px] font-semibold text-slate-400">Browse</span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Section 3: App & Release History */}
+              <div className="space-y-1.5">
+                <div className="px-1 flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    App &amp; Updates
+                  </span>
+                </div>
+
+                <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
+                  <button
+                    onClick={() => setSettingsView("versions")}
+                    className={`w-full min-h-[56px] p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'versions'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
+                        <History size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Versions</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium truncate">Changelog &amp; release history</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className="font-mono font-bold text-xs text-emerald-400 tabular-nums">
+                        v{APP_VERSION}
+                      </span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Connection & Footer Card */}
+              <div className="mt-1 p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold text-white leading-tight">Intervals.icu Connected</p>
+                    <p className="text-[10px] text-slate-500 font-mono">Real-time telemetry link</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={handleLogout}
+                  className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                  title="Disconnect Intervals.icu account"
+                >
+                  <LogOut size={12} />
+                  <span>Disconnect</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between px-2 pt-0.5 text-[10px] text-slate-500 font-mono">
+                <span>waTTson Coach</span>
+                <span className="tabular-nums">v{APP_VERSION}</span>
+              </div>
+            </div>
+
+            {/* Right Detail Pane (Sub-view on Mobile with Back Header, Always Active Master-Detail Pane on Tablet/Desktop) */}
+            <div className={`md:col-span-7 lg:col-span-8 ${settingsView === 'main' ? 'hidden md:block' : 'block'}`}>
+              {settingsView !== "main" && (
+                <div className="flex md:hidden items-center gap-2.5 pb-3 px-1 border-b border-white/[0.06] mb-3">
                   <button 
                     onClick={() => setSettingsView("main")}
                     className="w-8 h-8 rounded-lg bg-white/[0.03] hover:bg-white/[0.06] flex items-center justify-center text-slate-300 border border-white/[0.08] active:scale-95 transition-all cursor-pointer"
@@ -4147,219 +5116,43 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex flex-col pb-1 px-1">
+              {/* Desktop Detail Section Header */}
+              <div className="hidden md:flex items-center justify-between pb-3 mb-4 border-b border-white/[0.06]">
+                <div>
+                  <h2 className="text-base font-bold text-white tracking-tight">
+                    {effectiveDesktopSettingsView === "rider_profile" ? "Rider Assessment" : 
+                     effectiveDesktopSettingsView === "ftp" ? "Engine Benchmark" : 
+                     effectiveDesktopSettingsView === "goal" ? "Goal & Ambition" : 
+                     effectiveDesktopSettingsView === "training_method" ? "Training Setup" : 
+                     effectiveDesktopSettingsView === "workout_library" ? "Workout Library" :
+                     "App Versions"}
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {effectiveDesktopSettingsView === "rider_profile" ? "Physiological phenotype, peak power curve, and aerobic decoupling." : 
+                     effectiveDesktopSettingsView === "ftp" ? "Calibrate your Functional Threshold Power for zone targets." : 
+                     effectiveDesktopSettingsView === "goal" ? "Set your primary event or performance focus." : 
+                     effectiveDesktopSettingsView === "training_method" ? "Choose your primary sport, cross-training disciplines, and distribution model." : 
+                     effectiveDesktopSettingsView === "workout_library" ? "Browse structured sessions to apply today or schedule on Intervals.icu." :
+                     "Release history and recent improvements."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col pb-1">
                 {settingsView === "main" && (
-                  <div className="flex flex-col gap-3.5">
-                    {/* Firebase Cloud Sync & User Profile */}
-                    <FirebaseAuthCard 
-                      currentUser={currentUser} 
-                      cloudSyncStatus={cloudSyncStatus} 
-                      lastSyncedAt={lastSyncedAt}
-                      compact={true}
-                    />
-
-                    {/* Section 1: Performance Benchmarks */}
-                    <div className="space-y-1.5">
-                      <div className="px-1 flex items-center justify-between">
-                        <span className="text-[9.5px] font-bold text-slate-400 uppercase tracking-wider">
-                          Performance Benchmarks
-                        </span>
-                      </div>
-
-                      <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
-                        {/* Rider Profile */}
-                        <button 
-                          onClick={() => setSettingsView("rider_profile")}
-                          className="w-full p-3.5 flex items-center justify-between group hover:bg-white/[0.03] transition-colors text-left cursor-pointer active:bg-white/[0.05]"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-violet-500/10 border border-violet-500/20 flex items-center justify-center text-violet-400 shrink-0">
-                              <User size={16} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-white tracking-tight">Rider Profile</p>
-                              <p className="text-[10.5px] text-slate-400 font-medium truncate">Comprehensive Assessment & Phenotype</p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 ml-3">
-                            <span className="text-[9.5px] font-semibold text-violet-300/90 px-2 py-0.5 rounded-md bg-violet-500/10 border border-violet-500/20">
-                              Assessment
-                            </span>
-                            <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
-                          </div>
-                        </button>
-
-                        {/* Your Goal */}
-                        <button 
-                          onClick={() => setSettingsView("goal")}
-                          className="w-full p-3.5 flex items-center justify-between group hover:bg-white/[0.03] transition-colors text-left cursor-pointer active:bg-white/[0.05]"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
-                              <Target size={16} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-white tracking-tight">Primary Ambition</p>
-                              <p className="text-[10.5px] text-slate-400 font-medium italic truncate max-w-[210px]">
-                                "{userGoal.replace(/^[\s"'|\\]+|[\s"'|\\]+$/g, '').replace(/\\"/g, '"').trim() || 'Improve cycling performance'}"
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 ml-3">
-                            <span className="text-[9.5px] font-semibold text-slate-400 px-2 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.06]">
-                              Edit
-                            </span>
-                            <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
-                          </div>
-                        </button>
-
-                        {/* Engine Benchmark / FTP */}
-                        <button 
-                          onClick={() => setSettingsView("ftp")}
-                          className="w-full p-3.5 flex items-center justify-between group hover:bg-white/[0.03] transition-colors text-left cursor-pointer active:bg-white/[0.05]"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
-                              <Zap size={16} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-white tracking-tight">Engine Benchmark</p>
-                              <p className="text-[10.5px] text-slate-400 font-medium">Functional Threshold Power</p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 ml-3">
-                            <span className="font-mono font-bold text-xs text-emerald-400 px-2.5 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 shadow-sm">
-                              {ftp ? `${ftp}W FTP` : "Set FTP"}
-                            </span>
-                            <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
-                          </div>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Section 2: Training Engine & Catalog */}
-                    <div className="space-y-1.5">
-                      <div className="px-1 flex items-center justify-between">
-                        <span className="text-[9.5px] font-bold text-slate-400 uppercase tracking-wider">
-                          Training Engine & Library
-                        </span>
-                      </div>
-
-                      <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
-                        {/* Training Setup */}
-                        <button 
-                          onClick={() => setSettingsView("training_method")}
-                          className="w-full p-3.5 flex items-center justify-between group hover:bg-white/[0.03] transition-colors text-left cursor-pointer active:bg-white/[0.05]"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400 shrink-0">
-                              <Settings size={16} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-white tracking-tight">Training Setup</p>
-                              <p className="text-[10.5px] text-slate-400 font-medium capitalize truncate max-w-[200px]">
-                                {trainingMethodology.replace("_", " ")} · {trainingMode}{supplementaryDisciplines.length > 0 ? ` · +${supplementaryDisciplines.length} extra` : ''}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 ml-3">
-                            <span className="text-[9.5px] font-semibold text-slate-300 capitalize px-2 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.06]">
-                              Configure
-                            </span>
-                            <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
-                          </div>
-                        </button>
-
-                        {/* Workout Library */}
-                        <button 
-                          onClick={() => setSettingsView("workout_library")}
-                          className="w-full p-3.5 flex items-center justify-between group hover:bg-white/[0.03] transition-colors text-left cursor-pointer active:bg-white/[0.05]"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400 shrink-0">
-                              <BookOpen size={16} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-white tracking-tight">Workout Library</p>
-                              <p className="text-[10.5px] text-slate-400 font-medium">Curated Intervals & Catalog</p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 ml-3">
-                            <span className="text-[9.5px] font-semibold text-slate-400 px-2 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.06]">
-                              Browse
-                            </span>
-                            <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
-                          </div>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Section 3: App & Release History */}
-                    <div className="space-y-1.5">
-                      <div className="px-1 flex items-center justify-between">
-                        <span className="text-[9.5px] font-bold text-slate-400 uppercase tracking-wider">
-                          App & Updates
-                        </span>
-                      </div>
-
-                      <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
-                        <button
-                          onClick={() => setSettingsView("versions")}
-                          className="w-full min-h-[56px] p-3.5 flex items-center justify-between group hover:bg-white/[0.03] transition-colors text-left cursor-pointer active:bg-white/[0.05]"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
-                              <History size={16} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-white tracking-tight">Versions</p>
-                              <p className="text-[10.5px] text-slate-400 font-medium truncate">Changelog & release history</p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 ml-3">
-                            <span className="font-mono font-bold text-xs text-emerald-400 tabular-nums">
-                              v{APP_VERSION}
-                            </span>
-                            <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
-                          </div>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Connection & Footer Card */}
-                    <div className="mt-1 p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                        <div>
-                          <p className="text-[11px] font-bold text-white leading-tight">Intervals.icu Connected</p>
-                          <p className="text-[9.5px] text-slate-500 font-mono">Real-time telemetry link</p>
-                        </div>
-                      </div>
-                      <button 
-                        onClick={handleLogout}
-                        className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
-                        title="Disconnect Intervals.icu account"
-                      >
-                        <LogOut size={12} />
-                        <span>Disconnect</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between px-2 pt-0.5 text-[9.5px] text-slate-500 font-mono">
-                      <span>waTTson AI Coach</span>
-                      <span className="tabular-nums">v{APP_VERSION}</span>
-                    </div>
+                  <div className="hidden md:block">
+                    {renderRiderProfileSection()}
                   </div>
                 )}
 
                 {settingsView === "goal" && (
-                  <div className="space-y-4 animate-in fade-in duration-200">
+                  <div className="space-y-4 animate-in fade-in duration-200 max-w-2xl">
                     <div className="space-y-2">
-                      <label className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider px-1">Primary Ambition</label>
+                      <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider px-1">Primary Ambition</label>
                       <textarea 
                         value={userGoal} 
                         onChange={(e) => setUserGoal(e.target.value)} 
-                        className="w-full bg-white/[0.02] border border-white/[0.08] rounded-xl p-3.5 text-xs text-slate-100 outline-none focus:border-white/20 min-h-[90px] resize-none font-medium placeholder:text-slate-600 transition-colors"
+                        className="w-full bg-white/[0.02] border border-white/[0.08] rounded-xl p-3.5 text-xs sm:text-sm text-slate-100 outline-none focus:border-white/20 min-h-[110px] resize-none font-medium placeholder:text-slate-600 transition-colors"
                         placeholder="Ex: Improve hill climb efficiency..."
                       />
                     </div>
@@ -4373,7 +5166,7 @@ const App: React.FC = () => {
                         fetchWeeklyBriefingData(undefined, true, undefined, undefined, 1);
                         setSettingsView("main");
                       }}
-                      className="w-full py-2.5 bg-white hover:bg-slate-200 text-slate-950 font-semibold text-xs uppercase tracking-wider rounded-xl transition-all active:scale-[0.99] cursor-pointer"
+                      className="w-full md:w-auto md:px-6 py-2.5 bg-white hover:bg-slate-200 text-slate-950 font-semibold text-xs uppercase tracking-wider rounded-xl transition-all active:scale-[0.99] cursor-pointer"
                     >
                       Save Ambition
                     </button>
@@ -4381,23 +5174,23 @@ const App: React.FC = () => {
                 )}
 
                 {settingsView === "ftp" && (
-                  <div className="space-y-4 animate-in fade-in duration-200">
-                    <div className="bg-white/[0.02] p-6 rounded-2xl border border-white/[0.06] flex flex-col items-center">
-                      <span className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider mb-4">Functional Threshold Power</span>
-                      <div className="flex items-center gap-5">
+                  <div className="space-y-4 animate-in fade-in duration-200 max-w-xl">
+                    <div className="bg-white/[0.02] p-6 md:p-8 rounded-2xl border border-white/[0.06] flex flex-col items-center">
+                      <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-4">Functional Threshold Power</span>
+                      <div className="flex items-center gap-6">
                         <button 
                           onClick={() => {
                             const newVal = Math.max(0, (ftp || 200) - 5);
                             setFtp(newVal);
                             safeSetItem("wattson_ftp", newVal.toString());
                           }}
-                          className="w-10 h-10 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-slate-300 active:scale-95 transition-all hover:bg-white/[0.06] cursor-pointer"
+                          className="w-11 h-11 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-slate-300 active:scale-95 transition-all hover:bg-white/[0.06] cursor-pointer"
                           aria-label="Decrease FTP"
                         >
                           <ChevronLeft size={18} />
                         </button>
-                        <div className="flex flex-col items-center min-w-[90px]">
-                          <span className="text-4xl font-bold text-white tracking-tight font-mono">{ftp || "---"}</span>
+                        <div className="flex flex-col items-center min-w-[100px]">
+                          <span className="text-4xl font-bold text-white tracking-tight font-mono tabular-nums">{ftp || "---"}</span>
                           <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-widest mt-1">Watts</span>
                         </div>
                         <button 
@@ -4406,7 +5199,7 @@ const App: React.FC = () => {
                             setFtp(newVal);
                             safeSetItem("wattson_ftp", newVal.toString());
                           }}
-                          className="w-10 h-10 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-slate-300 active:scale-95 transition-all hover:bg-white/[0.06] cursor-pointer"
+                          className="w-11 h-11 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-slate-300 active:scale-95 transition-all hover:bg-white/[0.06] cursor-pointer"
                           aria-label="Increase FTP"
                         >
                           <ChevronRight size={18} />
@@ -4416,182 +5209,7 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {settingsView === "rider_profile" && (
-                  <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-300 px-1">
-                    {isLoadingProfile ? (
-                      <div className="glass-card p-12 rounded-[2rem] flex flex-col items-center justify-center text-center">
-                        <div className="w-10 h-10 rounded-full border-t-2 border-emerald-500 animate-spin mb-4" />
-                        <p className="text-[11px] font-black text-slate-400 uppercase tracking-widest">Generating Profile...</p>
-                        <p className="text-[9px] text-slate-500 font-medium mt-1">Analyzing performance trends</p>
-                      </div>
-                    ) : userProfile ? (
-                      <div className="space-y-4">
-                        {/* Navigation Tabs: DNA / Power Curve / Aerobic Decoupling */}
-                        <div className="flex bg-white/[0.02] p-1 rounded-xl border border-white/[0.06] gap-1">
-                          <button
-                            onClick={() => setRiderProfileTab("dna")}
-                            className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
-                              riderProfileTab === "dna"
-                                ? "bg-white/10 text-white shadow-sm"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            DNA Profile
-                          </button>
-                          <button
-                            onClick={() => setRiderProfileTab("power")}
-                            className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
-                              riderProfileTab === "power"
-                                ? "bg-white/10 text-white shadow-sm"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            Power Curve
-                          </button>
-                          <button
-                            onClick={() => setRiderProfileTab("aerobic")}
-                            className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
-                              riderProfileTab === "aerobic"
-                                ? "bg-white/10 text-white shadow-sm"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            Aerobic
-                          </button>
-                        </div>
-
-                        {/* Tab 1: DNA Profile */}
-                        {riderProfileTab === "dna" && (
-                          <div className="space-y-2.5 animate-in fade-in duration-200">
-                            {/* Archetype Hero Card */}
-                            <div className="bg-white/[0.02] p-3.5 rounded-xl border border-white/[0.06] space-y-1">
-                              <span className="text-[8.5px] font-bold text-slate-400 uppercase tracking-wider block">
-                                Cyclist Archetype
-                              </span>
-                              <h3 className="text-sm font-bold text-white uppercase tracking-tight">
-                                {userProfile.athlete_type}
-                              </h3>
-                              <p className="text-xs text-slate-300 leading-relaxed font-normal">
-                                {condenseText(userProfile.rider_story, 2) ||
-                                  `You possess a strong physiological footprint with high aerobic endurance potential.`}
-                              </p>
-                            </div>
-
-                            {/* Strengths & Limiters in compact pills */}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {/* Strengths */}
-                              <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1.5">
-                                <span className="text-[9px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                                  Core Strengths
-                                </span>
-                                <div className="space-y-1">
-                                  {(userProfile.strengths || ["High aerobic volume capacity", "Steady sub-threshold endurance", "Consistent weekly training"]).slice(0, 3).map((s, idx) => (
-                                    <div key={idx} className="flex items-center gap-2 text-[10.5px] text-slate-300">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                                      <span className="truncate">{condenseBullet(s, 8)}</span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-
-                              {/* Limiters */}
-                              <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1.5">
-                                <span className="text-[9px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                                  Focus Areas
-                                </span>
-                                <div className="space-y-1">
-                                  {(userProfile.areas_for_improvement || ["VO2 max peak power", "Anaerobic repeatability", "High-intensity bursts"]).slice(0, 3).map((a, idx) => (
-                                    <div key={idx} className="flex items-center gap-2 text-[10.5px] text-slate-300">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
-                                      <span className="truncate">{condenseBullet(a, 8)}</span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Recommended Training Focus */}
-                            {userProfile.recommended_focus && (
-                              <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1">
-                                <span className="text-[8.5px] font-bold text-slate-400 uppercase tracking-wider block">
-                                  Training Focus
-                                </span>
-                                <p className="text-xs text-slate-200 font-medium leading-relaxed">
-                                  {condenseText(userProfile.recommended_focus, 1)}
-                                </p>
-                              </div>
-                            )}
-
-                            {/* Effective Stimuli & Avoid */}
-                            {(userProfile.effective_methods || userProfile.ineffective_methods) && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                {userProfile.effective_methods && userProfile.effective_methods.length > 0 && (
-                                  <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1">
-                                    <span className="text-[8.5px] font-bold text-slate-400 uppercase tracking-wider block">
-                                      What Works
-                                    </span>
-                                    <ul className="space-y-1 text-[10px] text-slate-300">
-                                      {userProfile.effective_methods.slice(0, 2).map((m, i) => (
-                                        <li key={i} className="flex items-start gap-1.5">
-                                          <span className="text-emerald-400 shrink-0">•</span>
-                                          <span>{condenseBullet(m, 10)}</span>
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  </div>
-                                )}
-                                {userProfile.ineffective_methods && userProfile.ineffective_methods.length > 0 && (
-                                  <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1">
-                                    <span className="text-[8.5px] font-bold text-slate-400 uppercase tracking-wider block">
-                                      To Avoid
-                                    </span>
-                                    <ul className="space-y-1 text-[10px] text-slate-300">
-                                      {userProfile.ineffective_methods.slice(0, 2).map((m, i) => (
-                                        <li key={i} className="flex items-start gap-1.5">
-                                          <span className="text-rose-400 shrink-0">•</span>
-                                          <span>{condenseBullet(m, 10)}</span>
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Tab 2: Power Curve */}
-                        {riderProfileTab === "power" && (
-                          <div className="animate-in fade-in duration-200">
-                            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading power curve...</div>}>
-                              <RiderPowerCurve 
-                                powerCurves={powerCurves || []} 
-                                athleteType={userProfile.athlete_type} 
-                                ftp={ftp || undefined} 
-                              />
-                            </Suspense>
-                          </div>
-                        )}
-
-                        {/* Tab 3: Aerobic Efficiency */}
-                        {riderProfileTab === "aerobic" && (
-                          <div className="animate-in fade-in duration-200">
-                            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading efficiency chart...</div>}>
-                              <AerobicEfficiencyDecouplingChart 
-                                activities={activities || []} 
-                                ftp={ftp || undefined} 
-                              />
-                            </Suspense>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="glass-card p-10 rounded-[2rem] text-center border border-white/5">
-                        <p className="text-[11px] text-slate-400 font-medium">Not enough data to form an assessment yet.</p>
-                      </div>
-                    )}
-                  </div>
-                )}
+                {settingsView === "rider_profile" && renderRiderProfileSection()}
 
                 {settingsView === "training_method" && (() => {
                   const primaryOptions: {
@@ -4711,10 +5329,10 @@ const App: React.FC = () => {
                   };
 
                   return (
-                  <div className="space-y-4 animate-in fade-in duration-200 px-1">
-                    <div className="space-y-3">
+                  <div className="space-y-4 animate-in fade-in duration-200 px-1 md:px-0">
+                    <div className="space-y-3 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-4 lg:items-start">
                       {/* Primary Discipline + Supplementary Cross-Training Submenu */}
-                      <div className="bg-white/[0.02] p-4 rounded-xl border border-white/[0.06] space-y-3.5">
+                      <div className="lg:col-span-7 bg-white/[0.02] p-4 rounded-xl border border-white/[0.06] space-y-3.5">
                         <div className="space-y-2.5">
                           <div className="flex items-center justify-between px-0.5">
                             <span className="text-[10px] font-bold text-white uppercase tracking-wider">Primary Discipline</span>
@@ -4801,6 +5419,7 @@ const App: React.FC = () => {
                         </div>
                       </div>
 
+                      <div className="lg:col-span-5 space-y-3">
                       <div className="bg-white/[0.02] p-4 rounded-xl border border-white/[0.06] space-y-2.5">
                         <div className="flex items-center justify-between px-0.5">
                           <span className="text-[10px] font-bold text-white uppercase tracking-wider">Methodology</span>
@@ -4846,6 +5465,7 @@ const App: React.FC = () => {
                       <Suspense fallback={null}>
                         <MethodologyInfo />
                       </Suspense>
+                      </div>
                     </div>
                   </div>
                   );
@@ -4888,7 +5508,7 @@ const App: React.FC = () => {
                     </div>
 
                     {/* Full Release Timeline */}
-                    <div className="space-y-3">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                       {APP_RELEASES.map((release, idx) => {
                         const isLatest = idx === 0;
                         return (
@@ -4952,8 +5572,9 @@ const App: React.FC = () => {
                   </div>
                 )}
               </div>
+            </div>
+          </div>
         </div>
-
       </div>
 
     {showGoalEditor && (
@@ -4962,7 +5583,7 @@ const App: React.FC = () => {
         onClick={() => setShowGoalEditor(false)}
       >
         <div 
-          className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl p-5 shadow-2xl flex flex-col gap-3.5" 
+          className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md md:max-w-lg rounded-t-2xl sm:rounded-2xl p-5 md:p-6 shadow-2xl flex flex-col gap-3.5" 
           onClick={e => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-white/[0.06] pb-2.5">
@@ -5025,7 +5646,7 @@ const App: React.FC = () => {
             initial={{ scale: 0.95, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.95, opacity: 0 }}
-            className="bg-[#0c0e15] border border-white/10 w-full max-w-sm rounded-2xl p-6 shadow-2xl flex flex-col gap-4" 
+            className="bg-[#0c0e15] border border-white/10 w-full max-w-sm md:max-w-md rounded-2xl p-6 shadow-2xl flex flex-col gap-4" 
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
@@ -5075,7 +5696,7 @@ const App: React.FC = () => {
     </AnimatePresence>
       {showWorkoutDetail && currentWorkout && (
         <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200" onClick={() => setShowWorkoutDetail(false)}>
-          <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md h-full sm:h-auto sm:max-h-[88dvh] rounded-none sm:rounded-[2.2rem] p-5 sm:p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] sm:shadow-2xl flex flex-col overflow-hidden relative" onClick={e => e.stopPropagation()}>
+          <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md md:max-w-2xl h-full sm:h-auto sm:max-h-[88dvh] rounded-none sm:rounded-[2.2rem] p-5 sm:p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] sm:shadow-2xl flex flex-col overflow-hidden relative" onClick={e => e.stopPropagation()}>
             
             {/* Mobile drag handle */}
             <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-3 shrink-0 sm:hidden" />
@@ -5145,22 +5766,23 @@ const App: React.FC = () => {
                 );
               })()}
 
-              {currentWorkout.description && (
-                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3 text-center">
-                  <p className="text-xs text-slate-300 leading-relaxed font-medium italic">
-                    "{currentWorkout.description}"
-                  </p>
-                </div>
-              )}
-
-              {currentWorkout.workout_steps && currentWorkout.workout_steps.length > 0 && (
-                <div className="space-y-2.5">
-                  <VisualProfileChart 
-                    steps={currentWorkout.workout_steps} 
-                    currentFtp={ftp || undefined}
-                    originalFtp={weeklyBriefing?.ftp}
-                  />
-                  <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 space-y-2">
+              {currentWorkout.workout_steps && currentWorkout.workout_steps.length > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                  <div className="md:col-span-7 space-y-2.5">
+                    {currentWorkout.description && (
+                      <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3 text-center md:text-left">
+                        <p className="text-xs text-slate-300 leading-relaxed font-medium italic">
+                          "{currentWorkout.description}"
+                        </p>
+                      </div>
+                    )}
+                    <VisualProfileChart 
+                      steps={currentWorkout.workout_steps} 
+                      currentFtp={ftp || undefined}
+                      originalFtp={weeklyBriefing?.ftp}
+                    />
+                  </div>
+                  <div className="md:col-span-5 bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 space-y-2">
                     <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block border-b border-white/5 pb-1.5">
                       main interval(s)
                     </span>
@@ -5172,6 +5794,14 @@ const App: React.FC = () => {
                     />
                   </div>
                 </div>
+              ) : (
+                currentWorkout.description && (
+                  <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3 text-center">
+                    <p className="text-xs text-slate-300 leading-relaxed font-medium italic">
+                      "{currentWorkout.description}"
+                    </p>
+                  </div>
+                )
               )}
             </div>
 
@@ -5386,7 +6016,7 @@ const App: React.FC = () => {
 
           return (
             <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200" onClick={closeSelectedModal}>
-              <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md h-auto max-h-[92dvh] sm:max-h-[88dvh] rounded-t-[2rem] sm:rounded-[2.2rem] p-4 sm:p-5 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] sm:shadow-2xl flex flex-col overflow-hidden relative" onClick={e => e.stopPropagation()}>
+              <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md md:max-w-2xl h-auto max-h-[92dvh] sm:max-h-[88dvh] rounded-t-[2rem] sm:rounded-[2.2rem] p-4 sm:p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] sm:shadow-2xl flex flex-col overflow-hidden relative" onClick={e => e.stopPropagation()}>
                 
                 {/* Mobile drag handle */}
                 <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-2.5 shrink-0 sm:hidden" />
@@ -5514,23 +6144,24 @@ const App: React.FC = () => {
                         </div>
                       ) : (
                         <div className="space-y-3">
-                          {selectedSuggestedDay.why && (
-                            <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3 text-center">
-                              <p className="text-xs text-slate-300 leading-relaxed font-medium italic">
-                                "{selectedSuggestedDay.why}"
-                              </p>
-                            </div>
-                          )}
-
-                          {selectedSuggestedDay.workout_steps && selectedSuggestedDay.workout_steps.length > 0 && (
-                            <div className="space-y-2.5">
-                              <VisualProfileChart 
-                                steps={selectedSuggestedDay.workout_steps}
-                                currentFtp={ftp || undefined}
-                                originalFtp={weeklyBriefing?.ftp}
-                                isNonCycling={isNonCyclingSession}
-                              />
-                              <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 space-y-2">
+                          {selectedSuggestedDay.workout_steps && selectedSuggestedDay.workout_steps.length > 0 ? (
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                              <div className="md:col-span-7 space-y-2.5">
+                                {selectedSuggestedDay.why && (
+                                  <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3 text-center md:text-left">
+                                    <p className="text-xs text-slate-300 leading-relaxed font-medium italic">
+                                      "{selectedSuggestedDay.why}"
+                                    </p>
+                                  </div>
+                                )}
+                                <VisualProfileChart 
+                                  steps={selectedSuggestedDay.workout_steps}
+                                  currentFtp={ftp || undefined}
+                                  originalFtp={weeklyBriefing?.ftp}
+                                  isNonCycling={isNonCyclingSession}
+                                />
+                              </div>
+                              <div className="md:col-span-5 bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 space-y-2">
                                 <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block border-b border-white/5 pb-1.5">
                                   main interval(s)
                                 </span>
@@ -5542,6 +6173,14 @@ const App: React.FC = () => {
                                 />
                               </div>
                             </div>
+                          ) : (
+                            selectedSuggestedDay.why && (
+                              <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3 text-center">
+                                <p className="text-xs text-slate-300 leading-relaxed font-medium italic">
+                                  "{selectedSuggestedDay.why}"
+                                </p>
+                              </div>
+                            )
                           )}
                         </div>
                       )}
@@ -5701,7 +6340,7 @@ const App: React.FC = () => {
 
         return (
           <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200" onClick={() => setReplaceTarget(null)}>
-            <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md h-[88dvh] sm:h-auto sm:max-h-[85dvh] rounded-t-2xl sm:rounded-2xl p-5 shadow-2xl flex flex-col overflow-hidden space-y-3.5" onClick={e => e.stopPropagation()}>
+            <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md md:max-w-2xl lg:max-w-3xl h-[88dvh] sm:h-auto sm:max-h-[85dvh] rounded-t-2xl sm:rounded-2xl p-5 md:p-6 shadow-2xl flex flex-col overflow-hidden space-y-3.5" onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between border-b border-white/[0.06] pb-3 shrink-0">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -5774,7 +6413,7 @@ const App: React.FC = () => {
 
       {reasoningPopup && (
         <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => setReasoningPopup(null)}>
-          <div className="bg-[#0c0e15] border border-white/10 w-full max-w-sm rounded-2xl p-5 shadow-2xl animate-in zoom-in-95 duration-200 space-y-3" onClick={e => e.stopPropagation()}>
+          <div className="bg-[#0c0e15] border border-white/10 w-full max-w-sm md:max-w-md rounded-2xl p-5 md:p-6 shadow-2xl animate-in zoom-in-95 duration-200 space-y-3" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
               <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
                 <Sparkles size={13} className="text-emerald-400" /> {reasoningPopup.title}
@@ -5797,7 +6436,7 @@ const App: React.FC = () => {
       {/* Suggestion Detail Modal */}
       {showSuggestionDetail && suggestion && (
         <div className="fixed inset-0 z-[220] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200" onClick={() => setShowSuggestionDetail(false)}>
-          <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 shadow-2xl overflow-y-auto max-h-[90vh] space-y-3.5" onClick={e => e.stopPropagation()}>
+          <div className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md md:max-w-2xl rounded-t-2xl sm:rounded-2xl p-5 md:p-6 shadow-2xl overflow-y-auto max-h-[90vh] space-y-3.5" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-white/[0.06] pb-2.5">
               <div className="flex items-center gap-2">
                 <span className="px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider bg-white/10 text-slate-300 border border-white/10">
@@ -5823,9 +6462,9 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            <div className="bg-white/[0.02] p-3 rounded-xl border border-white/[0.06] space-y-2">
+            <div className="bg-white/[0.02] p-3 md:p-4 rounded-xl border border-white/[0.06] space-y-2">
               <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Session Structure</span>
-              <div className="max-h-[220px] overflow-y-auto custom-scrollbar">
+              <div className="max-h-[260px] md:max-h-[320px] overflow-y-auto custom-scrollbar">
                 {currentWorkout?.workout_steps && currentWorkout.workout_steps.length > 0 ? (
                   isEnduranceWorkout(currentWorkout) ? (
                     <VisualProfileChart 
@@ -5973,7 +6612,7 @@ const App: React.FC = () => {
           onClick={() => setShowInsights(false)}
         >
           <div 
-            className="bg-[#0a0c14] border border-white/[0.08] w-full max-w-[420px] rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col relative select-none overflow-hidden" 
+            className="bg-[#0a0c14] border border-white/[0.08] w-full max-w-[420px] md:max-w-2xl rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xl flex flex-col relative select-none overflow-hidden" 
             onClick={e => e.stopPropagation()}
             onWheel={handleWheel}
             onTouchStart={handleTouchStart}
@@ -5996,396 +6635,7 @@ const App: React.FC = () => {
               </button>
             </div>
 
-            {/* Period Selector Tabs */}
-            <div className="flex flex-col gap-2 mb-3 shrink-0">
-              <div className="flex p-0.5 bg-white/[0.02] border border-white/[0.06] rounded-xl shrink-0">
-                {(['week', 'month', '6months', 'year', 'season'] as const).map((period) => (
-                  <button
-                    key={period}
-                    onClick={() => setInsightsPeriod(period)}
-                    className={`flex-1 py-1 sm:py-1.5 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
-                      insightsPeriod === period
-                        ? 'bg-white/10 text-white shadow-sm'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {period === 'week' ? 'Week' : period === 'month' ? 'Month' : period === '6months' ? '6 Months' : period === 'season' ? 'Season' : '1 Year'}
-                  </button>
-                ))}
-              </div>
-              
-              {/* Stepper Navigation for Week, Month, and Season */}
-              {(() => {
-                const now = new Date();
-                const currentYear = now.getFullYear();
-
-                if (insightsPeriod === 'week') {
-                  const canGoForward = selectedWeekOffset < 0;
-
-                  let title: string;
-                  let subtitle: string;
-
-                  if (selectedWeekOffset === 0) {
-                    const currIso = getISOWeekNumber(now);
-                    title = 'Last 7 Days';
-                    subtitle = `Week ${currIso.week} · Rolling 7d`;
-                  } else {
-                    const calendarOffset = selectedWeekOffset + 1;
-                    const { start: weekStart, end: weekEnd } = getWeekRange(calendarOffset);
-                    const iso = getISOWeekNumber(weekStart);
-
-                    title = iso.year !== currentYear ? `Week ${iso.week} (${iso.year})` : `Week ${iso.week}`;
-
-                    const startDay = weekStart.getDate();
-                    const endDay = weekEnd.getDate();
-                    const startMonth = weekStart.toLocaleDateString('en-US', { month: 'short' });
-                    const endMonth = weekEnd.toLocaleDateString('en-US', { month: 'short' });
-                    const year = weekEnd.getFullYear();
-
-                    subtitle = startMonth === endMonth 
-                      ? `${startMonth} ${startDay} – ${endDay}, ${year}`
-                      : `${startMonth} ${startDay} – ${endMonth} ${endDay}, ${year}`;
-                  }
-
-                  return (
-                    <div className="flex items-center justify-between px-2 py-1 bg-white/[0.02] border border-white/[0.06] rounded-xl">
-                      <button 
-                        onClick={() => setSelectedWeekOffset(w => w - 1)} 
-                        className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
-                        title="Previous Week"
-                      >
-                        <ChevronLeft size={14} />
-                      </button>
-                      <div className="flex flex-col items-center justify-center min-w-0 px-2 text-center">
-                        <span className="text-xs font-bold text-white font-mono leading-tight">{title}</span>
-                        <span className="text-[9px] text-slate-400 font-medium leading-tight">{subtitle}</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {selectedWeekOffset !== 0 && (
-                          <button 
-                            onClick={() => setSelectedWeekOffset(0)}
-                            className="px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded transition-all cursor-pointer"
-                            title="Back to rolling 7 days"
-                          >
-                            Now
-                          </button>
-                        )}
-                        <button 
-                          onClick={() => setSelectedWeekOffset(w => Math.min(0, w + 1))} 
-                          disabled={!canGoForward}
-                          className={`p-1 rounded-lg transition-colors ${
-                            canGoForward 
-                              ? 'text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer' 
-                              : 'text-slate-600 opacity-25 cursor-not-allowed'
-                          }`}
-                          title="Next Week"
-                        >
-                          <ChevronRight size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (insightsPeriod === 'month') {
-                  const canGoForward = selectedMonthOffset < 0;
-
-                  let title: string;
-                  let subtitle: string;
-
-                  if (selectedMonthOffset === 0) {
-                    title = 'Last 30 Days';
-                    subtitle = 'Rolling 30 days';
-                  } else {
-                    const calendarOffset = selectedMonthOffset + 1;
-                    const { start: monthStart, end: monthEnd } = getMonthRange(calendarOffset);
-                    const monthName = monthStart.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-                    title = monthName;
-                    subtitle = `${monthStart.toLocaleDateString('en-US', { month: 'short' })} 1 – ${monthEnd.getDate()}, ${monthStart.getFullYear()}`;
-                  }
-
-                  return (
-                    <div className="flex items-center justify-between px-2 py-1 bg-white/[0.02] border border-white/[0.06] rounded-xl">
-                      <button 
-                        onClick={() => setSelectedMonthOffset(m => m - 1)} 
-                        className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
-                        title="Previous Month"
-                      >
-                        <ChevronLeft size={14} />
-                      </button>
-                      <div className="flex flex-col items-center justify-center min-w-0 px-2 text-center">
-                        <span className="text-xs font-bold text-white font-mono leading-tight">{title}</span>
-                        <span className="text-[9px] text-slate-400 font-medium leading-tight">{subtitle}</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {selectedMonthOffset !== 0 && (
-                          <button 
-                            onClick={() => setSelectedMonthOffset(0)}
-                            className="px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded transition-all cursor-pointer"
-                            title="Back to rolling 30 days"
-                          >
-                            Now
-                          </button>
-                        )}
-                        <button 
-                          onClick={() => setSelectedMonthOffset(m => Math.min(0, m + 1))} 
-                          disabled={!canGoForward}
-                          className={`p-1 rounded-lg transition-colors ${
-                            canGoForward 
-                              ? 'text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer' 
-                              : 'text-slate-600 opacity-25 cursor-not-allowed'
-                          }`}
-                          title="Next Month"
-                        >
-                          <ChevronRight size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (insightsPeriod === 'season') {
-                  const canGoForward = selectedSeasonYear < currentYear;
-
-                  return (
-                    <div className="flex items-center justify-between px-2 py-1 bg-white/[0.02] border border-white/[0.06] rounded-xl">
-                      <button 
-                        onClick={() => setSelectedSeasonYear(y => y - 1)} 
-                        className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
-                        title="Previous Season"
-                      >
-                        <ChevronLeft size={14} />
-                      </button>
-                      <div className="flex flex-col items-center justify-center min-w-0 px-2 text-center">
-                        <span className="text-xs font-bold text-white font-mono leading-tight">Season {selectedSeasonYear}</span>
-                        <span className="text-[9px] text-slate-400 font-medium leading-tight">
-                          {selectedSeasonYear === currentYear ? 'Current season' : 'Complete year'}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {selectedSeasonYear !== currentYear && (
-                          <button 
-                            onClick={() => setSelectedSeasonYear(currentYear)}
-                            className="px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded transition-all cursor-pointer"
-                            title="Back to current season"
-                          >
-                            Now
-                          </button>
-                        )}
-                        <button 
-                          onClick={() => setSelectedSeasonYear(y => Math.min(currentYear, y + 1))} 
-                          disabled={!canGoForward}
-                          className={`p-1 rounded-lg transition-colors ${
-                            canGoForward 
-                              ? 'text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer' 
-                              : 'text-slate-600 opacity-25 cursor-not-allowed'
-                          }`}
-                          title="Next Season"
-                        >
-                          <ChevronRight size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div className="flex items-center justify-center px-2 py-1 bg-white/[0.02] border border-white/[0.06] rounded-xl">
-                    <span className="text-[10px] font-medium text-slate-400">
-                      {insightsPeriod === '6months' ? 'Rolling past 180 days of activity' : 'Rolling past 365 days of activity'}
-                    </span>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Computed Insights Metrics - Clean, No-Scroll Grid */}
-            <div className="shrink-0 space-y-2">
-              {(() => {
-                const now = new Date();
-                let cutoff: Date, endCutoff: Date, weeks: number;
-
-                if (insightsPeriod === 'week') {
-                  if (selectedWeekOffset === 0) {
-                    cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-                    endCutoff = now;
-                    weeks = 1;
-                  } else {
-                    const calendarOffset = selectedWeekOffset + 1;
-                    const { start: weekStart, end: weekEnd } = getWeekRange(calendarOffset);
-                    cutoff = weekStart;
-                    endCutoff = weekEnd;
-                    weeks = 1;
-                  }
-                } else if (insightsPeriod === 'month') {
-                  if (selectedMonthOffset === 0) {
-                    cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-                    endCutoff = now;
-                    weeks = 30 / 7;
-                  } else {
-                    const calendarOffset = selectedMonthOffset + 1;
-                    const { start: monthStart, end: monthEnd } = getMonthRange(calendarOffset);
-                    cutoff = monthStart;
-                    endCutoff = monthEnd;
-                    const effectiveEnd = endCutoff.getTime() > now.getTime() ? now : endCutoff;
-                    const activeDays = Math.max(1, (effectiveEnd.getTime() - cutoff.getTime()) / (24 * 60 * 60 * 1000));
-                    weeks = Math.max(1, activeDays / 7);
-                  }
-                } else if (insightsPeriod === 'season') {
-                  cutoff = new Date(selectedSeasonYear, 0, 1, 0, 0, 0, 0);
-                  endCutoff = new Date(selectedSeasonYear, 11, 31, 23, 59, 59, 999);
-                  const effectiveEnd = endCutoff.getTime() > now.getTime() ? now : endCutoff;
-                  const activeDays = Math.max(1, (effectiveEnd.getTime() - cutoff.getTime()) / (24 * 60 * 60 * 1000));
-                  weeks = Math.max(1, activeDays / 7);
-                } else {
-                  const daysMap = { '6months': 180, year: 365 };
-                  const days = daysMap[insightsPeriod];
-                  cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-                  endCutoff = now;
-                  weeks = days / 7;
-                }
-
-                const filtered = (activities || []).filter(a => {
-                  const d = new Date(a.start_date_local);
-                  return d >= cutoff && d <= endCutoff;
-                });
-
-                const formatThousand = (val: number | string, decimals: number = 0) => {
-                  const num = typeof val === 'number' ? val : parseFloat(val as string);
-                  if (isNaN(num)) return val;
-                  const fixed = num.toFixed(decimals);
-                  const parts = fixed.split('.');
-                  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-                  return parts.join(',');
-                };
-
-                const totalHoursNum = filtered.reduce((acc, a) => acc + (a.moving_time || 0), 0) / 3600;
-                const totalHours = formatThousand(totalHoursNum, 1);
-                const rawTotalTss = Math.round(filtered.reduce((acc, a) => acc + (a.icu_training_load || a.icu_tss || 0), 0));
-                const totalTss = formatThousand(rawTotalTss);
-                const avgTssPerWeek = formatThousand(Math.round(rawTotalTss / Math.max(1, weeks)));
-                const totalDistKmNum = filtered.reduce((acc, a) => acc + (a.distance || 0), 0) / 1000;
-                const totalDistKm = formatThousand(totalDistKmNum, 0);
-
-                // Helper to extract Normalized Power accurately
-                const getNormalizedPower = (a: any): number => {
-                  if (!a) return 0;
-                  if (typeof a.icu_weighted_avg_watts === 'number' && a.icu_weighted_avg_watts > 0) {
-                    return Math.round(a.icu_weighted_avg_watts);
-                  }
-                  if (typeof a.weighted_average_watts === 'number' && a.weighted_average_watts > 0) {
-                    return Math.round(a.weighted_average_watts);
-                  }
-                  if (typeof a.icu_weighted_average_watts === 'number' && a.icu_weighted_average_watts > 0) {
-                    return Math.round(a.icu_weighted_average_watts);
-                  }
-                  if (typeof a.normalized_power === 'number' && a.normalized_power > 0) {
-                    return Math.round(a.normalized_power);
-                  }
-                  if (typeof a.np === 'number' && a.np > 0) {
-                    return Math.round(a.np);
-                  }
-                  const avgP = a.average_watts || a.icu_average_watts || 0;
-                  if (avgP > 0 && typeof a.icu_variability_index === 'number' && a.icu_variability_index > 0) {
-                    return Math.round(avgP * a.icu_variability_index);
-                  }
-                  return 0;
-                };
-
-                // Power: Average Watts & Normalized Power
-                const powerActivities = filtered.filter(a => (a.average_watts && a.average_watts > 0) || (a.icu_average_watts && a.icu_average_watts > 0));
-                const avgWattsVal = powerActivities.length > 0
-                  ? Math.round(powerActivities.reduce((acc, a) => acc + (a.average_watts || a.icu_average_watts || 0), 0) / powerActivities.length)
-                  : 0;
-
-                const npActivities = filtered.filter(a => getNormalizedPower(a) > 0);
-                const avgNpVal = npActivities.length > 0
-                  ? Math.round(npActivities.reduce((acc, a) => acc + getNormalizedPower(a), 0) / npActivities.length)
-                  : 0;
-
-                // Average Heart Rate
-                const hrActivities = filtered.filter(a => a.average_heartrate && a.average_heartrate > 0);
-                const avgHrVal = hrActivities.length > 0
-                  ? Math.round(hrActivities.reduce((acc, a) => acc + (a.average_heartrate || 0), 0) / hrActivities.length)
-                  : 0;
-
-                // Efficiency Factor
-                const efActivities = filtered.filter(a => {
-                  if (typeof a.icu_efficiency_factor === 'number' && a.icu_efficiency_factor > 0) return true;
-                  const np = getNormalizedPower(a) || (a.average_watts || a.icu_average_watts || 0);
-                  const hr = a.average_heartrate || 0;
-                  return np > 0 && hr > 0;
-                });
-
-                const avgEfVal = efActivities.length > 0
-                  ? efActivities.reduce((acc, a) => {
-                      if (typeof a.icu_efficiency_factor === 'number' && a.icu_efficiency_factor > 0) {
-                        return acc + a.icu_efficiency_factor;
-                      }
-                      const np = getNormalizedPower(a) || (a.average_watts || a.icu_average_watts || 0);
-                      const hr = a.average_heartrate || 1;
-                      return acc + (np / hr);
-                    }, 0) / efActivities.length
-                  : 0;
-
-                const avgEf = avgEfVal > 0 ? formatThousand(avgEfVal, 2) : '—';
-
-                return (
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="p-2.5 sm:p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase tracking-wider block">Total Volume</span>
-                        <p className="text-base sm:text-lg font-bold text-white font-mono leading-tight">{totalHours}h</p>
-                        <span className="text-[9px] text-slate-500 block truncate">{filtered.length} activities logged</span>
-                      </div>
-                      <div className="p-2.5 sm:p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase tracking-wider block">Training Load</span>
-                        <p className="text-base sm:text-lg font-bold text-amber-400 font-mono leading-tight">{totalTss} TSS</p>
-                        <span className="text-[9px] text-slate-500 block truncate">
-                          {insightsPeriod === 'week' 
-                            ? (selectedWeekOffset === 0 ? 'Last 7 days total load' : 'Weekly total load') 
-                            : (insightsPeriod === 'month' && selectedMonthOffset === 0 ? 'Rolling 30 days load' : `${avgTssPerWeek} TSS / week avg`)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="p-2.5 sm:p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase tracking-wider block">Distance</span>
-                        <p className="text-base sm:text-lg font-bold text-cyan-400 font-mono leading-tight">{totalDistKm} km</p>
-                        <span className="text-[9px] text-slate-500 block truncate">Total distance covered</span>
-                      </div>
-                      <div className="p-2.5 sm:p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase tracking-wider block">Power (Avg / NP)</span>
-                        <p className="text-base sm:text-lg font-bold text-emerald-400 font-mono truncate leading-tight">
-                          {avgWattsVal ? `${formatThousand(avgWattsVal)}W` : '—'}
-                          <span className="text-slate-500 font-normal text-xs mx-1">/</span>
-                          <span className="text-emerald-300">{avgNpVal ? `${formatThousand(avgNpVal)}W` : '—'}</span>
-                        </p>
-                        <span className="text-[9px] text-slate-500 block truncate">Avg power / NP</span>
-                      </div>
-                    </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                      <div className="p-2.5 sm:p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase tracking-wider block">Avg Heart Rate</span>
-                        <p className="text-base sm:text-lg font-bold text-rose-400 font-mono leading-tight">
-                          {avgHrVal ? `${formatThousand(avgHrVal)} bpm` : '—'}
-                        </p>
-                        <span className="text-[9px] text-slate-500 block truncate">{hrActivities.length} activities with HR</span>
-                      </div>
-                      <div className="p-2.5 sm:p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-0.5">
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase tracking-wider block">Efficiency Factor</span>
-                        <p className="text-base sm:text-lg font-bold text-violet-400 font-mono leading-tight">{avgEf}</p>
-                        <span className="text-[9px] text-slate-500 block truncate">NP / HR efficiency</span>
-                      </div>
-                    </div>
-                  </div>
-
-                );
-              })()}
-            </div>
-
+            {renderInsightsContent('modal')}
           </div>
         </div>
       )}
@@ -6404,10 +6654,10 @@ const App: React.FC = () => {
           setSettingsView('versions');
         }}
       />
-      {/* Floating Modern Navigation Dock */}
+      {/* Floating Modern Navigation Dock (Mobile only) */}
       {!isKeyboardOpen && (
         <div
-          className="fixed left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1"
+          className="md:hidden fixed left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-[340px] bg-[#080b11]/90 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-1 shadow-[0_8px_30px_rgba(0,0,0,0.6)] flex items-center justify-between gap-1"
           style={{ bottom: 'max(0.5rem, calc(env(safe-area-inset-bottom, 0px) * 0.45 + 6px))' }}
         >
           {[
@@ -6449,6 +6699,7 @@ const App: React.FC = () => {
             })}
           </div>
       )}
+      </div>
     </div>
   );
 };

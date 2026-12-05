@@ -510,162 +510,277 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     e.target.style.height = `${Math.min(120, Math.max(40, e.target.scrollHeight))}px`;
   };
 
+  const latestReadiness = suggestion?.readiness_score ?? stats.readiness;
+  const formValue = typeof stats.form === 'number' ? stats.form : null;
+  const ctlValue = typeof stats.ctl === 'number' ? Math.round(stats.ctl) : null;
+  const atlValue = typeof stats.atl === 'number' ? Math.round(stats.atl) : null;
+
   return (
-    <div className="h-full bg-transparent overflow-hidden flex flex-col relative font-sans max-w-full">
-      <div className="flex-1 min-h-0 relative flex flex-col">
-        <div
-          ref={scrollContainerRef}
-          onScroll={handleScroll}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 pt-3 pb-2 custom-scrollbar selection:bg-emerald-500/25"
-        >
-          {messages.length === 0 ? (
-            <EmptyState
-              onTopicClick={handleSendMessage}
-              topics={QUICK_TOPICS}
-              trainingMode={trainingMode}
-            />
-          ) : (
-            <div className="min-h-full flex flex-col justify-end max-w-2xl mx-auto w-full">
-              <div className="flex flex-col gap-3">
-                {messages.map((msg, idx) => (
-                  <ChatMessageItem
-                    key={`${idx}-${msg.timestamp}`}
-                    msg={msg}
-                    idx={idx}
-                    isLatest={idx === messages.length - 1}
-                    isChatLoading={isChatLoading}
-                    onCopy={handleCopyMessage}
-                    copiedIdx={copiedIdx}
-                  />
-                ))}
+    <div className="h-full bg-transparent overflow-hidden flex relative font-sans max-w-full">
+      {/* Main Chat Column */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
+        <div className="flex-1 min-h-0 relative flex flex-col">
+          <div
+            ref={scrollContainerRef}
+            onScroll={handleScroll}
+            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 md:px-6 pt-3 md:pt-5 pb-2 custom-scrollbar selection:bg-emerald-500/25"
+          >
+            {messages.length === 0 ? (
+              <EmptyState
+                onTopicClick={handleSendMessage}
+                topics={QUICK_TOPICS}
+                trainingMode={trainingMode}
+              />
+            ) : (
+              <div className="min-h-full flex flex-col justify-end max-w-2xl lg:max-w-3xl mx-auto w-full">
+                <div className="flex flex-col gap-3">
+                  {messages.map((msg, idx) => (
+                    <ChatMessageItem
+                      key={`${idx}-${msg.timestamp}`}
+                      msg={msg}
+                      idx={idx}
+                      isLatest={idx === messages.length - 1}
+                      isChatLoading={isChatLoading}
+                      onCopy={handleCopyMessage}
+                      copiedIdx={copiedIdx}
+                    />
+                  ))}
+                </div>
+                <div ref={chatEndRef} className="h-1 shrink-0" />
               </div>
-              <div ref={chatEndRef} className="h-1 shrink-0" />
-            </div>
-          )}
+            )}
+          </div>
+
+          {/* Floating Scroll-to-Latest Button */}
+          <AnimatePresence>
+            {showScrollBottomBtn && messages.length > 0 && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, y: 8, scale: 0.92 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.92 }}
+                transition={{ duration: 0.15 }}
+                onClick={() => {
+                  setIsNearBottom(true);
+                  isNearBottomRef.current = true;
+                  scrollToBottom(true);
+                }}
+                aria-label="Scroll to latest message"
+                className="absolute bottom-3 right-4 md:right-6 z-20 w-11 h-11 rounded-full bg-[#0f141e]/95 hover:bg-[#161c29] border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.5)] text-slate-200 hover:text-white flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+              >
+                <ChevronDown size={18} />
+              </motion.button>
+            )}
+          </AnimatePresence>
         </div>
 
-        {/* Floating Scroll-to-Latest Button */}
-        <AnimatePresence>
-          {showScrollBottomBtn && messages.length > 0 && (
-            <motion.button
-              type="button"
-              initial={{ opacity: 0, y: 8, scale: 0.92 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.92 }}
-              transition={{ duration: 0.15 }}
-              onClick={() => {
-                setIsNearBottom(true);
-                isNearBottomRef.current = true;
-                scrollToBottom(true);
-              }}
-              aria-label="Scroll to latest message"
-              className="absolute bottom-3 right-4 z-20 w-11 h-11 rounded-full bg-[#0f141e]/95 hover:bg-[#161c29] border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.5)] text-slate-200 hover:text-white flex items-center justify-center active:scale-95 transition-all cursor-pointer"
-            >
-              <ChevronDown size={18} />
-            </motion.button>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Docked Input & Quick Actions Bar */}
-      <div
-        className={`flex-none px-3.5 pt-2 bg-[#06090f]/95 backdrop-blur-xl border-t border-white/[0.06] z-20 flex flex-col gap-2 transition-[padding] duration-150 ${
-          isKeyboardOpen
-            ? 'pb-[max(0.625rem,env(safe-area-inset-bottom,0px))]'
-            : 'pb-[calc(4.35rem+env(safe-area-inset-bottom,0px)*0.45)]'
-        }`}
-      >
-        <PlanConfirmationChips
-          messages={messages}
-          isChatLoading={isChatLoading}
-          onSendMessage={handleSendMessage}
-        />
-
-        {/* Optional Quick Topics Strip */}
-        <AnimatePresence>
-          {showQuickTopics && (
-            <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 6 }}
-              transition={{ duration: 0.15 }}
-              className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar max-w-3xl mx-auto w-full pb-0.5"
-            >
-              {QUICK_TOPICS.map((topic) => (
-                <button
-                  key={topic.label}
-                  type="button"
-                  onClick={() => handleSendMessage(topic.query)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] hover:border-emerald-500/30 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer"
-                >
-                  <span className="text-emerald-400">{topic.icon}</span>
-                  <span>{topic.label}</span>
-                </button>
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Unified Composer Shell */}
-        <div className="max-w-3xl mx-auto w-full flex items-end gap-1.5 bg-white/[0.04] border border-white/[0.09] focus-within:border-emerald-500/40 focus-within:bg-white/[0.055] rounded-2xl p-1.5 transition-colors">
-          <button
-            type="button"
-            onClick={() => setShowQuickTopics(prev => !prev)}
-            disabled={isChatLoading}
-            aria-label={showQuickTopics ? 'Hide quick prompts' : 'Show quick prompts'}
-            aria-expanded={showQuickTopics}
-            className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-40 ${
-              showQuickTopics
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.05]'
-            }`}
-            title="Quick prompts"
-          >
-            <Sparkles size={16} />
-          </button>
-
-          <textarea
-            ref={chatInputRef}
-            value={chatInput}
-            onChange={handleInputChange}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
-              }
-            }}
-            placeholder="Message waTTson..."
-            rows={1}
-            disabled={isChatLoading}
-            className="flex-1 bg-transparent border-0 px-1.5 py-2 text-[15px] leading-snug text-white placeholder-slate-500 focus:outline-none font-normal resize-none min-h-[40px] max-h-[120px] disabled:opacity-50"
+        {/* Docked Input & Quick Actions Bar */}
+        <div
+          className={`flex-none px-3.5 md:px-6 pt-2 bg-[#06090f]/95 backdrop-blur-xl border-t border-white/[0.06] z-20 flex flex-col gap-2 transition-[padding] duration-150 ${
+            isKeyboardOpen
+              ? 'pb-[max(0.625rem,env(safe-area-inset-bottom,0px))]'
+              : 'pb-[calc(4.35rem+env(safe-area-inset-bottom,0px)*0.45)] md:pb-4'
+          }`}
+        >
+          <PlanConfirmationChips
+            messages={messages}
+            isChatLoading={isChatLoading}
+            onSendMessage={handleSendMessage}
           />
 
-          {isChatLoading ? (
+          {/* Optional Quick Topics Strip */}
+          <AnimatePresence>
+            {showQuickTopics && (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 6 }}
+                transition={{ duration: 0.15 }}
+                className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar max-w-3xl lg:max-w-4xl mx-auto w-full pb-0.5"
+              >
+                {QUICK_TOPICS.map((topic) => (
+                  <button
+                    key={topic.label}
+                    type="button"
+                    onClick={() => handleSendMessage(topic.query)}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] hover:border-emerald-500/30 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer"
+                  >
+                    <span className="text-emerald-400">{topic.icon}</span>
+                    <span>{topic.label}</span>
+                  </button>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Unified Composer Shell */}
+          <div className="max-w-3xl lg:max-w-4xl mx-auto w-full flex items-end gap-1.5 bg-white/[0.04] border border-white/[0.09] focus-within:border-emerald-500/40 focus-within:bg-white/[0.055] rounded-2xl p-1.5 transition-colors">
             <button
               type="button"
-              onClick={handleStopGenerating}
-              aria-label="Stop generating"
-              className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/25 text-rose-400 transition-all active:scale-95 shrink-0 cursor-pointer"
-              title="Stop"
+              onClick={() => setShowQuickTopics(prev => !prev)}
+              disabled={isChatLoading}
+              aria-label={showQuickTopics ? 'Hide quick prompts' : 'Show quick prompts'}
+              aria-expanded={showQuickTopics}
+              className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-40 ${
+                showQuickTopics
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.05]'
+              }`}
+              title="Quick prompts"
             >
-              <Square size={15} className="fill-current" />
+              <Sparkles size={16} />
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
+
+            <textarea
+              ref={chatInputRef}
+              value={chatInput}
+              onChange={handleInputChange}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
+                }
               }}
-              disabled={!chatInput.trim() || isChatLoading}
-              aria-label="Send message"
-              className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-white/[0.05] disabled:text-slate-600 text-slate-950 transition-all active:scale-95 shrink-0 cursor-pointer disabled:cursor-default"
-              title="Send"
-            >
-              <ArrowUp size={18} className="stroke-[2.5]" />
-            </button>
-          )}
+              placeholder="Message waTTson..."
+              rows={1}
+              disabled={isChatLoading}
+              className="flex-1 bg-transparent border-0 px-1.5 py-2 text-[15px] leading-snug text-white placeholder-slate-500 focus:outline-none font-normal resize-none min-h-[40px] max-h-[120px] disabled:opacity-50"
+            />
+
+            {isChatLoading ? (
+              <button
+                type="button"
+                onClick={handleStopGenerating}
+                aria-label="Stop generating"
+                className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/25 text-rose-400 transition-all active:scale-95 shrink-0 cursor-pointer"
+                title="Stop"
+              >
+                <Square size={15} className="fill-current" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (chatInput.trim() && !isChatLoading) handleSendMessage(chatInput);
+                }}
+                disabled={!chatInput.trim() || isChatLoading}
+                aria-label="Send message"
+                className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-white/[0.05] disabled:text-slate-600 text-slate-950 transition-all active:scale-95 shrink-0 cursor-pointer disabled:cursor-default"
+                title="Send"
+              >
+                <ArrowUp size={18} className="stroke-[2.5]" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Desktop Athlete Context Rail */}
+      <aside className="hidden xl:flex xl:w-80 shrink-0 flex-col border-l border-white/[0.06] bg-[#06090f]/45 p-5 overflow-y-auto custom-scrollbar space-y-4">
+        <div className="space-y-1">
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Athlete Context</span>
+          <p className="text-xs text-slate-400">Live telemetry shared with waTTson</p>
+        </div>
+
+        {/* Live Schedule */}
+        <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Schedule</span>
+            <span className="text-[11px] font-semibold text-emerald-400">{chatContextSummary.dayLabel}</span>
+          </div>
+          <div className="space-y-2 text-xs">
+            <div>
+              <span className="text-[10px] text-slate-500 uppercase tracking-wider block">Today</span>
+              <p className="text-slate-200 font-medium leading-snug mt-0.5">{chatContextSummary.todayText}</p>
+            </div>
+            <div className="pt-2 border-t border-white/[0.05]">
+              <span className="text-[10px] text-slate-500 uppercase tracking-wider block">Tomorrow</span>
+              <p className="text-slate-300 font-normal leading-snug mt-0.5">{chatContextSummary.tomorrowText}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Performance Metrics */}
+        <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-2.5">
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Metrics</span>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+              <span className="text-[10px] text-slate-500 block">FTP</span>
+              <span className="text-sm font-bold text-white font-mono tabular-nums">
+                {ftp ? `${ftp}W` : '—'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+              <span className="text-[10px] text-slate-500 block">Readiness</span>
+              <span className="text-sm font-bold text-emerald-400 font-mono tabular-nums">
+                {latestReadiness ? `${Math.round(latestReadiness)}%` : '—'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+              <span className="text-[10px] text-slate-500 block">Form (TSB)</span>
+              <span className={`text-sm font-bold font-mono tabular-nums ${
+                formValue === null ? 'text-slate-300' : formValue >= 5 ? 'text-emerald-400' : formValue < -25 ? 'text-rose-400' : formValue < -10 ? 'text-amber-400' : 'text-slate-200'
+              }`}>
+                {formValue !== null ? (formValue > 0 ? `+${formValue}` : formValue) : '—'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+              <span className="text-[10px] text-slate-500 block">7D Load</span>
+              <span className="text-sm font-bold text-amber-400 font-mono tabular-nums">
+                {stats.total7DayLoad ?? 0} TSS
+              </span>
+            </div>
+            {(ctlValue !== null || atlValue !== null) && (
+              <>
+                <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                  <span className="text-[10px] text-slate-500 block">Fitness (CTL)</span>
+                  <span className="text-sm font-bold text-sky-400 font-mono tabular-nums">
+                    {ctlValue ?? '—'}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                  <span className="text-[10px] text-slate-500 block">Fatigue (ATL)</span>
+                  <span className="text-sm font-bold text-rose-400 font-mono tabular-nums">
+                    {atlValue ?? '—'}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Active Goal */}
+        {userGoal && (
+          <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-1.5">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Primary Goal</span>
+            <p className="text-xs text-slate-200 font-medium leading-relaxed">
+              {userGoal.replace(/^[\s"'|\\]+|[\s"'|\\]+$/g, '').replace(/\\"/g, '"').trim()}
+            </p>
+          </div>
+        )}
+
+        {/* Quick Coach Prompts */}
+        <div className="space-y-2">
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Quick Prompts</span>
+          <div className="space-y-1.5">
+            {QUICK_TOPICS.map((topic) => (
+              <button
+                key={topic.label}
+                type="button"
+                disabled={isChatLoading}
+                onClick={() => handleSendMessage(topic.query)}
+                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-white/[0.025] hover:bg-white/[0.06] border border-white/[0.07] hover:border-emerald-500/30 text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-emerald-400 shrink-0">{topic.icon}</span>
+                  <span className="text-xs font-medium text-slate-200 truncate">{topic.label}</span>
+                </div>
+                <ChevronRight size={14} className="text-slate-500 shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      </aside>
     </div>
   );
 };
@@ -898,7 +1013,7 @@ const PlanConfirmationChips: React.FC<{
     <motion.div
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
-      className="flex items-center gap-2 max-w-3xl mx-auto w-full"
+      className="flex items-center gap-2 max-w-3xl lg:max-w-4xl mx-auto w-full"
     >
       <button
         type="button"

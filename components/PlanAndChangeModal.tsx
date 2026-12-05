@@ -639,7 +639,7 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
       onClick={onClose}
     >
       <div 
-        className="bg-[#0b0f19] w-full sm:max-w-md h-auto max-h-[85vh] rounded-t-2xl sm:rounded-2xl p-4 sm:p-5 relative border border-white/10 shadow-2xl space-y-3.5 flex flex-col"
+        className="bg-[#0b0f19] w-full sm:max-w-md md:max-w-2xl h-auto max-h-[85vh] rounded-t-2xl sm:rounded-2xl p-4 sm:p-6 relative border border-white/10 shadow-2xl space-y-4 flex flex-col"
         onClick={e => e.stopPropagation()}
       >
         {/* Minimalist Header */}
@@ -648,7 +648,7 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
             <h2 className="text-base font-bold text-white tracking-tight">
               Availability
             </h2>
-            <span className="text-xs font-mono font-medium px-2 py-0.5 rounded-full bg-white/5 text-slate-400 border border-white/5">
+            <span className="text-xs font-mono tabular-nums font-medium px-2 py-0.5 rounded-full bg-white/5 text-slate-400 border border-white/5">
               {totalHours}h / week
             </span>
           </div>
@@ -663,7 +663,7 @@ export const PlanAndChangeModal: React.FC<PlanAndChangeModalProps> = ({
         </div>
 
         {/* Minimalist Days List: Only days & hours available per day */}
-        <div className="space-y-1.5 overflow-y-auto flex-1">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 overflow-y-auto flex-1">
           {days.map((day, idx) => {
             const isRest = day.durationMins <= 0;
             const displayStr = formatDurationDisplay(day.durationMins);

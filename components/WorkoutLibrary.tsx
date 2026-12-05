@@ -367,8 +367,8 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
         </div>
       ) : (
         <>
-          {/* 2-Column Category Tiles Grid */}
-          <div className="grid grid-cols-2 gap-2.5">
+          {/* Category Tiles Grid (2 cols mobile, 3 cols tablet/desktop) */}
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
             {visibleCategories.map(category => {
               const list = workoutsByCategory[category] || [];
               const meta = CATEGORY_META[category];
@@ -431,13 +431,13 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                   Close
                 </button>
               </div>
-              <div className="divide-y divide-white/[0.05]">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 p-2.5">
                 {activeWorkouts.map(workout => (
                   <button
                     key={workout.id}
                     type="button"
                     onClick={() => openWorkoutDetail(workout)}
-                    className="w-full px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors flex items-center justify-between gap-3 min-h-[56px] cursor-pointer"
+                    className="w-full px-3.5 py-3 rounded-xl bg-white/[0.015] border border-white/[0.05] text-left hover:bg-white/[0.04] hover:border-white/[0.12] active:bg-white/[0.06] transition-colors flex items-center justify-between gap-3 min-h-[56px] cursor-pointer"
                   >
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-xs font-semibold text-white truncate">
@@ -470,7 +470,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
           }}
         >
           <div 
-            className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md h-[92dvh] sm:h-auto sm:max-h-[88dvh] rounded-none sm:rounded-2xl p-5 shadow-2xl flex flex-col overflow-hidden relative"
+            className="bg-[#0c0e15] border-t sm:border border-white/10 w-full sm:max-w-md md:max-w-2xl h-[92dvh] sm:h-auto sm:max-h-[88dvh] rounded-none sm:rounded-2xl p-5 md:p-6 shadow-2xl flex flex-col overflow-hidden relative"
             onClick={e => e.stopPropagation()}
           >
             {/* Header */}
@@ -540,26 +540,26 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                 );
               })()}
 
-              {/* Description quote */}
-              {selectedWorkout.description && (
-                <div className="bg-white/[0.02] border border-white/[0.06] rounded-xl p-2.5 text-center">
-                  <p className="text-xs text-slate-300 leading-relaxed font-normal">
-                    "{selectedWorkout.description}"
-                  </p>
-                </div>
-              )}
-
               {/* Standardized Visual Profile and Intervals Cards */}
-              {selectedWorkout.workout_steps && selectedWorkout.workout_steps.length > 0 && (
-                <div className="space-y-2">
-                  {selectedWorkout.sport !== 'Strength' && selectedWorkout.sport !== 'Mobility' && (
-                    <VisualProfileChart 
-                      steps={selectedWorkout.workout_steps}
-                      currentFtp={ftp || undefined}
-                      isNonCycling={selectedWorkout.sport !== 'Cycling'}
-                    />
-                  )}
-                  <div className="bg-white/[0.02] border border-white/[0.06] rounded-xl p-3 space-y-1.5">
+              {selectedWorkout.workout_steps && selectedWorkout.workout_steps.length > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                  <div className="md:col-span-7 space-y-2.5">
+                    {selectedWorkout.description && (
+                      <div className="bg-white/[0.02] border border-white/[0.06] rounded-xl p-2.5 text-center md:text-left">
+                        <p className="text-xs text-slate-300 leading-relaxed font-normal">
+                          "{selectedWorkout.description}"
+                        </p>
+                      </div>
+                    )}
+                    {selectedWorkout.sport !== 'Strength' && selectedWorkout.sport !== 'Mobility' && (
+                      <VisualProfileChart 
+                        steps={selectedWorkout.workout_steps}
+                        currentFtp={ftp || undefined}
+                        isNonCycling={selectedWorkout.sport !== 'Cycling'}
+                      />
+                    )}
+                  </div>
+                  <div className="md:col-span-5 bg-white/[0.02] border border-white/[0.06] rounded-xl p-3 space-y-1.5">
                     <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block border-b border-white/[0.06] pb-1">
                       main interval(s)
                     </span>
@@ -570,6 +570,14 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
                     />
                   </div>
                 </div>
+              ) : (
+                selectedWorkout.description && (
+                  <div className="bg-white/[0.02] border border-white/[0.06] rounded-xl p-2.5 text-center">
+                    <p className="text-xs text-slate-300 leading-relaxed font-normal">
+                      "{selectedWorkout.description}"
+                    </p>
+                  </div>
+                )
               )}
 
               {/* Unified Action Section */}

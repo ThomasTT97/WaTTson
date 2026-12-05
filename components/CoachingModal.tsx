@@ -137,7 +137,7 @@ export const CoachingModal: React.FC<CoachingModalProps> = ({ activity, creds, o
   return (
     <div className="fixed inset-0 z-[220] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200" onClick={onClose}>
       <div 
-        className="bg-[#0a0c14] border-t sm:border border-white/[0.08] w-full sm:max-w-[468px] h-[90dvh] sm:h-auto sm:max-h-[85dvh] rounded-none sm:rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col overflow-hidden relative" 
+        className="bg-[#0a0c14] border-t sm:border border-white/[0.08] w-full sm:max-w-[468px] md:max-w-2xl lg:max-w-3xl h-[90dvh] sm:h-auto sm:max-h-[85dvh] rounded-none sm:rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col overflow-hidden relative" 
         onClick={e => e.stopPropagation()}
       >
         {/* Mobile drag handle */}
@@ -284,58 +284,60 @@ export const CoachingModal: React.FC<CoachingModalProps> = ({ activity, creds, o
               <button onClick={() => handleRunAnalysis(true)} className="mt-3 text-[10px] text-emerald-400 font-bold underline">Retry Analysis</button>
             </div>
           ) : feedback && (
-            <>
-              {/* Coach Insight */}
-              <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-2">
-                <div className="flex items-center gap-2 text-purple-400">
-                  <Sparkles size={13} />
-                  <span className="text-[10px] font-bold uppercase tracking-wider">Coach Insight</span>
+            <div className={intervals && intervals.length > 0 ? 'space-y-3 md:space-y-0 md:grid md:grid-cols-12 md:gap-4 md:items-start' : 'space-y-3'}>
+              <div className={intervals && intervals.length > 0 ? 'md:col-span-7 space-y-3' : 'space-y-3'}>
+                {/* Coach Insight */}
+                <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-2">
+                  <div className="flex items-center gap-2 text-purple-400">
+                    <Sparkles size={13} />
+                    <span className="text-[10px] font-bold uppercase tracking-wider">Coach Insight</span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed font-normal">
+                    "{feedback.summary}"
+                  </p>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed font-normal">
-                  "{feedback.summary}"
-                </p>
+
+                {/* One Thing to Improve */}
+                {feedback.one_thing_to_improve && (
+                  <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-2">
+                    <div className="flex items-center gap-2 text-rose-400">
+                      <TrendingUp size={13} />
+                      <span className="text-[10px] font-bold uppercase tracking-wider">Area to Refine</span>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed font-normal">
+                      {feedback.one_thing_to_improve}
+                    </p>
+                  </div>
+                )}
+
+                {/* Goal Impact */}
+                {feedback.goal_contribution && (
+                  <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-2">
+                    <div className="flex items-center gap-2 text-emerald-400">
+                      <Target size={13} />
+                      <span className="text-[10px] font-bold uppercase tracking-wider">Goal Alignment</span>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed font-normal">
+                      {feedback.goal_contribution}
+                    </p>
+                  </div>
+                )}
               </div>
-
-              {/* One Thing to Improve */}
-              {feedback.one_thing_to_improve && (
-                <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-2">
-                  <div className="flex items-center gap-2 text-rose-400">
-                    <TrendingUp size={13} />
-                    <span className="text-[10px] font-bold uppercase tracking-wider">Area to Refine</span>
-                  </div>
-                  <p className="text-xs text-slate-300 leading-relaxed font-normal">
-                    {feedback.one_thing_to_improve}
-                  </p>
-                </div>
-              )}
-
-              {/* Goal Impact */}
-              {feedback.goal_contribution && (
-                <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-2">
-                  <div className="flex items-center gap-2 text-emerald-400">
-                    <Target size={13} />
-                    <span className="text-[10px] font-bold uppercase tracking-wider">Goal Alignment</span>
-                  </div>
-                  <p className="text-xs text-slate-300 leading-relaxed font-normal">
-                    {feedback.goal_contribution}
-                  </p>
-                </div>
-              )}
 
               {/* Recorded Laps / Intervals */}
               {intervals && intervals.length > 0 && (
-                <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-3">
+                <div className="md:col-span-5 p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-3">
                   <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                       Laps & Intervals ({intervals.filter(l => (l.moving_time || 0) >= 5).length})
                     </span>
                     {peakWatts > 0 && (
-                      <span className="text-[10px] font-semibold text-amber-400 font-mono">
+                      <span className="text-[10px] font-semibold text-amber-400 font-mono tabular-nums">
                         Peak: {peakWatts}W
                       </span>
                     )}
                   </div>
-                  <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                  <div className="space-y-2 max-h-48 md:max-h-[380px] overflow-y-auto custom-scrollbar pr-1">
                     {intervals.filter(l => (l.moving_time || 0) >= 5).map((lap, idx, arr) => {
                       const dur = lap.moving_time || 0;
                       const isWholeRideSingleLap = arr.length === 1 && totalSeconds > 0 && dur >= totalSeconds * 0.85;
@@ -361,7 +363,7 @@ export const CoachingModal: React.FC<CoachingModalProps> = ({ activity, creds, o
                       return (
                         <div key={idx} className="flex justify-between items-center text-xs py-1.5 border-b border-white/[0.03] last:border-0">
                           <div className="flex items-center gap-2 min-w-0 pr-2">
-                            <span className={`w-5 h-5 rounded-lg flex items-center justify-center text-[9px] font-bold shrink-0 ${
+                            <span className={`w-5 h-5 rounded-lg flex items-center justify-center text-[9px] font-bold shrink-0 tabular-nums ${
                               isWork 
                                 ? 'bg-emerald-500/10 text-emerald-400' 
                                 : isRecovery 
@@ -377,7 +379,7 @@ export const CoachingModal: React.FC<CoachingModalProps> = ({ activity, creds, o
                               </span>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2.5 font-mono shrink-0 text-right">
+                          <div className="flex items-center gap-2.5 font-mono tabular-nums shrink-0 text-right">
                             <span className="text-slate-400 text-[11px]">{timeStr}</span>
                             {lap.average_watts > 0 && (
                               <span className="text-emerald-400 font-semibold text-[11px]">
@@ -401,7 +403,7 @@ export const CoachingModal: React.FC<CoachingModalProps> = ({ activity, creds, o
                   </div>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
 

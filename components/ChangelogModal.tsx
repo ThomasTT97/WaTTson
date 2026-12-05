@@ -47,7 +47,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 20 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
-            className="relative w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl border-t sm:border border-white/10 overflow-hidden shadow-2xl bg-[#0c0e15] max-h-[88vh] flex flex-col"
+            className="relative w-full sm:max-w-sm md:max-w-lg rounded-t-3xl sm:rounded-3xl border-t sm:border border-white/10 overflow-hidden shadow-2xl bg-[#0c0e15] max-h-[88vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
