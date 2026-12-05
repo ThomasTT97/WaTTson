@@ -124,8 +124,14 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           } catch (err: any) {
             lastError = err;
             const raw = err?.message || '';
-            if (raw.includes('API key not valid') || raw.includes('API_KEY_INVALID')) {
-              authErrorMessage = 'The Gemini API key is invalid. Please select or verify a valid API key in Settings > Secrets.';
+            if (
+              err?.status === 401 ||
+              raw.includes('API key not valid') ||
+              raw.includes('API_KEY_INVALID') ||
+              raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
+              raw.includes('UNAUTHENTICATED')
+            ) {
+              authErrorMessage = 'The Gemini API key is invalid or unsupported. Please select or verify a valid Gemini API key in Settings > Secrets.';
               break;
             }
             if (err?.status === 403 || raw.includes('PERMISSION_DENIED')) {

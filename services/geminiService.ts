@@ -379,11 +379,17 @@ const callGemini = async (params: any, options?: { preferFlashLite?: boolean; th
       }
     } catch {}
 
-    if (errorMsg.includes('API key not valid') || errorMsg.includes('API_KEY_INVALID')) {
+    if (
+      errorMsg.includes('API key not valid') ||
+      errorMsg.includes('API_KEY_INVALID') ||
+      errorMsg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED')
+    ) {
       errorMsg = 'Gemini API key is invalid or not yet configured. Please select or verify your API key in Settings > Secrets.';
     }
 
-    throw new Error(errorMsg);
+    const err: any = new Error(errorMsg);
+    err.status = response.status;
+    throw err;
   }
 
   const data = await response.json();
@@ -494,12 +500,14 @@ const callGeminiStreamCollect = async (
     const streamStatus = streamErr?.status;
     if (
       streamStatus === 429 ||
+      streamStatus === 401 ||
       streamStatus === 403 ||
       streamStatus === 413 ||
       /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(streamErrMsg) ||
       streamErrMsg.includes('Settings > Secrets') ||
       streamErrMsg.includes('API key') ||
       streamErrMsg.includes('API_KEY_INVALID') ||
+      streamErrMsg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
       streamErrMsg.includes('permission denied')
     ) {
       throw streamErr;
@@ -2725,12 +2733,14 @@ POWER MILESTONES & SPIKES:
       const streamStatus = streamErr?.status;
       if (
         streamStatus === 429 ||
+        streamStatus === 401 ||
         streamStatus === 403 ||
         streamStatus === 413 ||
         /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(streamErrMsg) ||
         streamErrMsg.includes('Settings > Secrets') ||
         streamErrMsg.includes('API key') ||
         streamErrMsg.includes('API_KEY_INVALID') ||
+        streamErrMsg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
         streamErrMsg.includes('permission denied')
       ) {
         throw streamErr;

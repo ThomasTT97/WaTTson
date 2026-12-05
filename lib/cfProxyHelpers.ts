@@ -1,7 +1,7 @@
 import { ThinkingLevel } from '@google/genai';
 
 export const EXPECTED_APP_ID = 'c1b22b2d-9717-465e-bcf5-f44e5221095e';
-export const ALLOWED_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'] as const;
+export const ALLOWED_GEMINI_MODELS = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
 
 const MODEL_COOLDOWN_MS = 60 * 1000;
 const modelCooldownUntil = new Map<string, number>();
@@ -127,8 +127,10 @@ export function checkSlidingRateLimit(
   return { allowed: true };
 }
 
-export function getOrderedModels(_preferFlashLite?: boolean): string[] {
-  const baseModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+export function getOrderedModels(preferFlashLite?: boolean): string[] {
+  const baseModels = preferFlashLite === false
+    ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+    : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
   const now = Date.now();
   return [
     ...baseModels.filter(m => (modelCooldownUntil.get(m) || 0) <= now),
@@ -144,10 +146,27 @@ export function clearModelCooldown(model: string): void {
   modelCooldownUntil.delete(model);
 }
 
-export function buildSafeModelConfig(_model: string, params: any, _options: any): Record<string, any> {
+export function buildSafeModelConfig(model: string, params: any, options: any): Record<string, any> {
   const safeConfig: Record<string, any> = {
     ...(params?.config || {})
   };
-  delete safeConfig.thinkingConfig;
+  const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
+  if (supportsThinkingLevel) {
+    const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
+    const thinkingLevel = model === 'gemini-3.1-flash-lite'
+      ? (userThinkingLevel || ThinkingLevel.MINIMAL)
+      : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
+    safeConfig.thinkingConfig = { thinkingLevel };
+  } else {
+    delete safeConfig.thinkingConfig;
+  }
+
+  if (model.startsWith('gemini-4')) {
+    delete safeConfig.temperature;
+    delete safeConfig.topP;
+    delete safeConfig.topK;
+    delete safeConfig.candidateCount;
+  }
+
   return safeConfig;
 }

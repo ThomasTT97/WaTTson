@@ -447,7 +447,17 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       console.error('Coaching stream error:', err);
       const msg = err?.message || '';
       const errStatus = err?.status;
-      if (msg.includes('Settings > Secrets') || msg.includes('API key') || msg.includes('API_KEY_INVALID')) {
+      if (errStatus === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(msg)) {
+        targetTextRef.current = 'waTTson is handling a lot of coaching requests right now—please wait a few seconds and ask again.';
+      } else if (
+        errStatus === 401 ||
+        errStatus === 403 ||
+        msg.includes('Settings > Secrets') ||
+        msg.includes('API key') ||
+        msg.includes('API_KEY_INVALID') ||
+        msg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
+        msg.includes('permission denied')
+      ) {
         const queryLower = text.trim().toLowerCase();
         const isTodayQuery = queryLower.includes('today') || queryLower.includes('do now') || queryLower.includes('workout') || queryLower.includes('ride') || queryLower.includes('training') || queryLower.includes('plan');
 
@@ -476,8 +486,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           `2. Go to **Secrets**.\n` +
           `3. Under **GEMINI_API_KEY**, select or enter a valid Gemini API key from your Google account.\n` +
           `4. Once saved, waTTson will immediately reconnect for dynamic coaching adjustments!`;
-      } else if (errStatus === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(msg)) {
-        targetTextRef.current = 'waTTson is handling a lot of coaching requests right now—please wait a few seconds and ask again.';
       } else {
         targetTextRef.current = 'I apologize, but I encountered a momentary connection interruption. Please ask your question again or clarify.';
       }

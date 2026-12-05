@@ -1,34 +1,11 @@
 import express from 'express';
 import path from 'path';
-import fs from 'fs';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
-// Helper to dynamically read fresh GEMINI_API_KEY from .env / .env.local (overriding stale container env)
+// Helper to read GEMINI_API_KEY strictly from server-side environment variables
 const getGeminiApiKey = (): string | undefined => {
-  const envFiles = ['.env', '.env.local'];
-  for (const file of envFiles) {
-    try {
-      const envPath = path.resolve(process.cwd(), file);
-      if (fs.existsSync(envPath)) {
-        const content = fs.readFileSync(envPath, 'utf-8');
-        for (const line of content.split('\n')) {
-          const trimmed = line.trim();
-          if (trimmed && !trimmed.startsWith('#')) {
-            const idx = trimmed.indexOf('=');
-            if (idx !== -1) {
-              const key = trimmed.slice(0, idx).trim();
-              const val = trimmed.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
-              if ((key === 'GEMINI_API_KEY' || key === 'API_KEY') && val) {
-                return val;
-              }
-            }
-          }
-        }
-      }
-    } catch {}
-  }
   const envVal = process.env.GEMINI_API_KEY || process.env.API_KEY;
   return envVal ? envVal.trim() : undefined;
 };
@@ -131,11 +108,14 @@ const parseGeminiError = (err: any): { status: number; message: string; isAuthEr
 
       if (
         reason === 'API_KEY_INVALID' ||
+        reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+        apiStatus === 'UNAUTHENTICATED' ||
+        status === 401 ||
         apiMessage.includes('API key not valid') ||
         apiMessage.includes('API_KEY_INVALID')
       ) {
-        status = 400;
-        cleanMessage = 'The Gemini API key is invalid. Please select or verify a valid API key in Settings > Secrets.';
+        status = status === 401 ? 401 : 400;
+        cleanMessage = 'The Gemini API key is invalid or unsupported. Please select or verify a valid Gemini API key in Settings > Secrets.';
         isAuthError = true;
       } else if (apiStatus === 'PERMISSION_DENIED' || status === 403) {
         status = 403;
@@ -143,19 +123,28 @@ const parseGeminiError = (err: any): { status: number; message: string; isAuthEr
         isAuthError = true;
       } else if (apiStatus === 'RESOURCE_EXHAUSTED' || status === 429) {
         status = 429;
-        cleanMessage = 'Gemini API quota exceeded. Please select a billing-enabled API key in Settings > Secrets or try again later.';
+        cleanMessage = 'Gemini API quota exceeded. Please try again shortly or check your billing tier in Settings > Secrets.';
       } else if (apiMessage) {
         cleanMessage = apiMessage;
       }
     } catch {
-      if (rawMessage.includes('API key not valid') || rawMessage.includes('API_KEY_INVALID')) {
-        status = 400;
-        cleanMessage = 'The Gemini API key is invalid. Please select or verify a valid API key in Settings > Secrets.';
+      if (
+        rawMessage.includes('API key not valid') ||
+        rawMessage.includes('API_KEY_INVALID') ||
+        rawMessage.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
+        rawMessage.includes('UNAUTHENTICATED') ||
+        status === 401
+      ) {
+        status = status === 401 ? 401 : 400;
+        cleanMessage = 'The Gemini API key is invalid or unsupported. Please select or verify a valid Gemini API key in Settings > Secrets.';
         isAuthError = true;
-      } else if (rawMessage.includes('PERMISSION_DENIED')) {
+      } else if (rawMessage.includes('PERMISSION_DENIED') || status === 403) {
         status = 403;
         cleanMessage = 'Gemini API permission denied. Please verify your API key in Settings > Secrets.';
         isAuthError = true;
+      } else if (rawMessage.includes('RESOURCE_EXHAUSTED') || status === 429) {
+        status = 429;
+        cleanMessage = 'Gemini API quota exceeded. Please try again shortly or check your billing tier in Settings > Secrets.';
       }
     }
   }
@@ -203,9 +192,11 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
       }
     });
 
-    // Whitelist only safe, lightweight coaching models
-    const allowedModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-    const baseModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+    // Whitelist only active, free-tier compatible coaching models
+    const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+    const baseModels = options?.preferFlashLite === false
+      ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+      : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
     const models = orderModelsByCooldown(baseModels);
 
     let lastError: any = null;
@@ -217,7 +208,23 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
         const safeConfig: Record<string, any> = {
           ...(params?.config || {})
         };
-        delete safeConfig.thinkingConfig;
+        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
+        if (supportsThinkingLevel) {
+          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
+          const thinkingLevel = model === 'gemini-3.1-flash-lite'
+            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
+            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
+          safeConfig.thinkingConfig = { thinkingLevel };
+        } else {
+          delete safeConfig.thinkingConfig;
+        }
+
+        if (model.startsWith('gemini-4')) {
+          delete safeConfig.temperature;
+          delete safeConfig.topP;
+          delete safeConfig.topK;
+          delete safeConfig.candidateCount;
+        }
 
         const response = await ai.models.generateContent({
           ...(params || {}),
@@ -295,8 +302,10 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
       }
     });
 
-    const allowedModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-    const baseModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+    const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+    const baseModels = options?.preferFlashLite === false
+      ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+      : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
     const models = orderModelsByCooldown(baseModels);
 
     // Setup Server-Sent Events headers
@@ -324,7 +333,23 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
         const safeConfig: Record<string, any> = {
           ...(params?.config || {})
         };
-        delete safeConfig.thinkingConfig;
+        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
+        if (supportsThinkingLevel) {
+          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
+          const thinkingLevel = model === 'gemini-3.1-flash-lite'
+            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
+            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
+          safeConfig.thinkingConfig = { thinkingLevel };
+        } else {
+          delete safeConfig.thinkingConfig;
+        }
+
+        if (model.startsWith('gemini-4')) {
+          delete safeConfig.temperature;
+          delete safeConfig.topP;
+          delete safeConfig.topK;
+          delete safeConfig.candidateCount;
+        }
 
         const responseStream = await ai.models.generateContentStream({
           ...(params || {}),
