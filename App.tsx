@@ -136,6 +136,19 @@ const toLocalDateStr = (d: Date) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+const isCompletedWorkoutActivity = (a?: Activity | null): boolean => {
+  if (!a || !a.start_date_local) return false;
+  const dur = a.moving_time || a.elapsed_time || (a as any).time || (a as any).duration || (a as any).icu_recording_time || 0;
+  const dist = a.distance || (a as any).icu_distance || 0;
+  const load = a.icu_training_load || a.icu_tss || a.training_load || 0;
+  if (dur < 60 && dist < 100 && load <= 0) return false;
+  const typeLower = (a.type || '').trim().toLowerCase();
+  if (typeLower === 'rest' || typeLower === 'note' || typeLower === 'holiday' || typeLower === 'sick' || typeLower === 'injured') {
+    return false;
+  }
+  return true;
+};
+
 const getFriendlyNextRideDay = (targetDate: Date) => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -242,11 +255,7 @@ const App: React.FC = () => {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed.filter(a => {
-            const dur = a.moving_time || a.elapsed_time || (a as any).time || (a as any).duration || (a as any).icu_recording_time || 0;
-            const dist = a.distance || (a as any).icu_distance || 0;
-            return dur >= 60 || dist >= 100;
-          });
+          return parsed.filter(isCompletedWorkoutActivity);
         }
       }
     } catch {}
@@ -286,12 +295,7 @@ const App: React.FC = () => {
   const hasRideToday = useMemo(() => {
     if (!activities) return false;
     const todayStr = currentDateKey;
-    return activities.some(a => {
-      if (!a.start_date_local.startsWith(todayStr)) return false;
-      const dur = a.moving_time || a.elapsed_time || (a as any).time || (a as any).duration || (a as any).icu_recording_time || 0;
-      const dist = a.distance || (a as any).icu_distance || 0;
-      return dur >= 60 || dist >= 100;
-    });
+    return activities.some(a => isCompletedWorkoutActivity(a) && a.start_date_local.startsWith(todayStr));
   }, [activities, currentDateKey]);
 
   const [wellnessData, setWellnessData] = useState<Wellness[]>(() => {
@@ -315,6 +319,16 @@ const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [stravaRestrictedCount, setStravaRestrictedCount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('wattson_strava_restricted_count');
+      const parsed = saved ? parseInt(saved, 10) : 0;
+      return isNaN(parsed) ? 0 : parsed;
+    } catch {
+      return 0;
+    }
+  });
+  const [stravaNoticeDismissed, setStravaNoticeDismissed] = useState(false);
   const [intervalsPlannedWorkouts, setIntervalsPlannedWorkouts] = useState<PlannedWorkout[] | null>(() => {
     try {
       const saved = localStorage.getItem('wattson_planned_events_cache');
@@ -2227,7 +2241,7 @@ const App: React.FC = () => {
     };
   }, []);
 
-  const loadData = async (credentials: IntervalsCredentials, isInitial = false) => {
+  const loadData = async (credentials: IntervalsCredentials, isInitial = false, forceFull = false) => {
     if (loading || isSyncing) return;
     if (isInitial) setLoading(true);
     else setIsSyncing(true);
@@ -2258,7 +2272,8 @@ const App: React.FC = () => {
       }
 
       const FULL_RESYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
-      const needsFullSync = !cachedHistory ||
+      const needsFullSync = forceFull ||
+        !cachedHistory ||
         cachedHistory.activities.length === 0 ||
         (Date.now() - cachedHistory.lastFullSyncAt > FULL_RESYNC_INTERVAL_MS);
 
@@ -2268,7 +2283,14 @@ const App: React.FC = () => {
 
       const activitiesPromise = fetchActivities(activeCreds, 3650, {
         cachedActivities: cachedHistory?.activities,
-        forceFull: needsFullSync
+        forceFull: needsFullSync,
+        onSyncMetadata: ({ stravaRestrictedCount: hiddenCount }) => {
+          setStravaRestrictedCount(hiddenCount);
+          safeSetItem('wattson_strava_restricted_count', String(hiddenCount));
+          if (hiddenCount > 0) {
+            setStravaNoticeDismissed(false);
+          }
+        }
       });
 
       const wellnessPromise = fetchWellness(activeCreds, 3650, {
@@ -2380,7 +2402,10 @@ const App: React.FC = () => {
         icu_zone_times: a.icu_zone_times,
         icu_hr_zone_times: a.icu_hr_zone_times,
         icu_intervals: a.icu_intervals,
-        icu_groups: a.icu_groups
+        icu_groups: a.icu_groups,
+        average_speed: (a as any).average_speed,
+        icu_distance: (a as any).icu_distance,
+        icu_recording_time: (a as any).icu_recording_time
       }));
       const wellnessToCache = (fetchedWellness || []).slice(-365);
 
@@ -2739,7 +2764,8 @@ const App: React.FC = () => {
       'wattson_plan_context',
       'wattson_saved_weekly_briefing',
       'wattson_saved_generated_weeks',
-      'wattson_planned_events_cache'
+      'wattson_planned_events_cache',
+      'wattson_strava_restricted_count'
     ];
     keys.forEach(k => localStorage.removeItem(k));
     try {
@@ -2934,6 +2960,7 @@ const App: React.FC = () => {
     const safeActivities = activities || [];
     
     safeActivities.forEach(a => {
+      if (!a?.start_date_local) return;
       const d = a.start_date_local.split('T')[0];
       loadByDate.set(d, (loadByDate.get(d) || 0) + (a.icu_training_load ?? a.icu_tss ?? 0));
     });
@@ -3000,9 +3027,8 @@ const App: React.FC = () => {
 
   const groupedActivities = useMemo(() => {
     const safeActivities = activities || [];
-    const recognizedTypes = ['Ride', 'VirtualRide', 'Run', 'VirtualRun', 'Swim'];
-    const filtered = safeActivities.filter(a => !a.type || recognizedTypes.includes(a.type));
-    const sorted = [...filtered].sort((a,b) => b.start_date_local.localeCompare(a.start_date_local));
+    const filtered = safeActivities.filter(isCompletedWorkoutActivity);
+    const sorted = [...filtered].sort((a, b) => (b.start_date_local || '').localeCompare(a.start_date_local || ''));
     const groups: Record<string, Activity[]> = {};
     sorted.forEach(a => {
       const d = new Date(a.start_date_local);
@@ -3097,20 +3123,17 @@ const App: React.FC = () => {
 
     // 2. Process actual activities
     const safeActivities = activities || [];
-    const recognizedTypes = ['Ride', 'VirtualRide', 'Run', 'VirtualRun', 'Swim'];
-    const filtered = safeActivities.filter(a => {
-      const dur = a.moving_time || a.elapsed_time || (a as any).time || (a as any).duration || (a as any).icu_recording_time || 0;
-      const dist = a.distance || (a as any).icu_distance || 0;
-      if (dur < 60 && dist < 100) return false;
-      return !a.type || recognizedTypes.includes(a.type);
-    });
+    const filtered = safeActivities.filter(isCompletedWorkoutActivity);
 
     const todayActualList: typeof items = [];
     const pastList: typeof items = [];
 
     filtered.forEach(a => {
-      const activityDate = new Date(a.start_date_local);
       const dateOnlyStr = a.start_date_local.split('T')[0];
+      const activityDate = a.start_date_local.includes('T')
+        ? new Date(a.start_date_local)
+        : new Date(`${dateOnlyStr}T12:00:00`);
+      if (isNaN(activityDate.getTime())) return;
       
       if (dateOnlyStr === todayStr) {
         todayActualList.push({
@@ -3120,12 +3143,12 @@ const App: React.FC = () => {
           label: "Today's Activity",
           activityData: a
         });
-      } else if (activityDate < today) {
+      } else if (dateOnlyStr < todayStr || activityDate < today) {
         pastList.push({
           type: 'past',
           key: `actual-past-${a.id}`,
           date: activityDate,
-          label: "Completed Ride",
+          label: "Completed Session",
           activityData: a
         });
       }
@@ -3286,13 +3309,9 @@ const App: React.FC = () => {
 
   const lastActivity = useMemo(() => {
     if (!activities || activities.length === 0) return null;
-    const valid = activities.filter(a => {
-      const dur = a.moving_time || a.elapsed_time || (a as any).time || (a as any).duration || (a as any).icu_recording_time || 0;
-      const dist = a.distance || (a as any).icu_distance || 0;
-      return dur >= 60 || dist >= 100;
-    });
+    const valid = activities.filter(isCompletedWorkoutActivity);
     if (valid.length === 0) return null;
-    return [...valid].sort((a, b) => b.start_date_local.localeCompare(a.start_date_local))[0];
+    return [...valid].sort((a, b) => (b.start_date_local || '').localeCompare(a.start_date_local || ''))[0];
   }, [activities]);
 
   useEffect(() => {
@@ -3355,12 +3374,9 @@ const App: React.FC = () => {
     const todayStr = toLocalDateStr(now);
     const dayLabel = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 
-    const todayActuals = (activities || []).filter(a => {
-      if (!a.start_date_local || !a.start_date_local.startsWith(todayStr)) return false;
-      const dur = a.moving_time || a.elapsed_time || (a as any).time || 0;
-      const dist = a.distance || 0;
-      return dur >= 60 || dist >= 100;
-    });
+    const todayActuals = (activities || []).filter(a =>
+      isCompletedWorkoutActivity(a) && a.start_date_local.startsWith(todayStr)
+    );
 
     const todayPlannedItem = ridesSections.sortedTodayItems.find(i => i.type === 'today_suggested')?.dayData;
     const tomorrowItem = ridesSections.sortedTomorrowItems[0]?.dayData;
@@ -4758,6 +4774,44 @@ const App: React.FC = () => {
             
             {/* Past Section / Training History (Right Column on Desktop) */}
             <div ref={todayAndPastContainerRef} className="lg:col-span-7 flex flex-col space-y-2.5 pt-2 lg:pt-0">
+              {stravaRestrictedCount > 0 && !stravaNoticeDismissed && (
+                <div className="p-3.5 rounded-2xl border border-amber-500/25 bg-amber-500/[0.06] flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300 shrink-0 mt-0.5">
+                      <Info size={14} />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-semibold text-amber-200 leading-snug">
+                        {stravaRestrictedCount === 1
+                          ? '1 Strava-synced workout hidden by Intervals.icu'
+                          : `${stravaRestrictedCount} Strava-synced workouts hidden by Intervals.icu`}
+                      </p>
+                      <p className="text-[11px] text-slate-300/90 leading-relaxed">
+                        Intervals.icu blocks Strava-imported activities (such as runs synced via Strava) from third-party API apps. Connect your watch or app (Garmin, Apple Health, Coros, Polar, or Wahoo) directly in Intervals.icu Connections, then resync.
+                      </p>
+                      <div className="pt-1 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { if (creds) loadData(creds, false, true); }}
+                          disabled={isSyncing}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[10.5px] font-semibold text-amber-200 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw size={11} className={isSyncing ? 'animate-spin' : ''} />
+                          <span>Full Resync</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStravaNoticeDismissed(true)}
+                    className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer shrink-0"
+                    aria-label="Dismiss notice"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
               {ridesSections.sortedPastItems.length > 0 && (
                 <div className="flex flex-col space-y-2.5">
                   <div className="flex items-center justify-between px-1 pb-0.5">

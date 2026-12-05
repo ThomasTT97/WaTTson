@@ -27,18 +27,19 @@ export const ActivityCard: React.FC<ActivityCardProps> = memo(({ activity, onCli
   };
 
   let load = Math.round(activity.icu_training_load ?? activity.icu_tss ?? activity.training_load ?? 0);
-  const isVirtual = activity.source === 'ZWIFT' || activity.type === 'VirtualRide' || activity.type === 'VirtualRun';
+  const actTypeLower = (activity.type || '').trim().toLowerCase();
+  const isVirtual = activity.source === 'ZWIFT' || actTypeLower === 'virtualride' || actTypeLower === 'virtualrun';
   
   const displayDuration = activity.moving_time || activity.elapsed_time || (activity as any).time || (activity as any).duration || (activity as any).icu_recording_time || 0;
   const displayDistance = activity.distance || (activity as any).icu_distance || 0;
 
-  // Do not display rides or activities with 0 minutes / zero duration
-  if (displayDuration < 60 && displayDistance < 100) {
+  // Do not display rides or activities with zero duration, distance, and training load
+  if (displayDuration < 60 && displayDistance < 100 && load <= 0) {
     return null;
   }
 
   // For runs and walks, compute pace (min/km)
-  const isRunOrWalk = activity.type === 'Run' || activity.type === 'VirtualRun' || activity.type === 'TrailRun' || activity.type === 'Walk' || activity.type === 'Hike';
+  const isRunOrWalk = actTypeLower.includes('run') || actTypeLower === 'treadmill' || actTypeLower.includes('walk') || actTypeLower.includes('hike');
   let pace: string | null = null;
   if (isRunOrWalk && (activity as any).average_speed && (activity as any).average_speed > 0) {
     const secPerKm = 1000 / (activity as any).average_speed;

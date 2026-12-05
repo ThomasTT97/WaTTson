@@ -1,10 +1,13 @@
+import { TrainingMethodology } from '../types';
+
 export interface LibraryWorkout {
   id: string;
   title: string;
   description: string;
-  category: 'Recovery' | 'Endurance' | 'Tempo/Sweet Spot' | 'Threshold' | 'VO2 Max' | 'Anaerobic' | 'Strength & Mobility';
+  category: 'Recovery' | 'Endurance' | 'Tempo/Sweet Spot' | 'Threshold' | 'VO2 Max' | 'Anaerobic' | 'Strength & Mobility' | 'Tests';
   intensity: 'Easy' | 'Medium' | 'Hard' | 'Rest';
   sport: 'Cycling' | 'Running' | 'Swimming' | 'Strength' | 'Mobility';
+  methodologies: TrainingMethodology[];
   duration_minutes: number;
   tss: number;
   workout_steps: {
@@ -23,6 +26,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Recovery',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 30,
     tss: 15,
     workout_steps: [
@@ -38,6 +42,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Recovery',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 40,
     tss: 20,
     workout_steps: [
@@ -61,6 +66,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 60,
     tss: 40,
     workout_steps: [
@@ -76,6 +82,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 75,
     tss: 50,
     workout_steps: [
@@ -91,6 +98,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 90,
     tss: 62,
     workout_steps: [
@@ -106,6 +114,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 120,
     tss: 82,
     workout_steps: [
@@ -121,6 +130,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 150,
     tss: 103,
     workout_steps: [
@@ -136,6 +146,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 180,
     tss: 125,
     workout_steps: [
@@ -151,6 +162,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 210,
     tss: 145,
     workout_steps: [
@@ -166,6 +178,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 240,
     tss: 165,
     workout_steps: [
@@ -181,6 +194,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 300,
     tss: 205,
     workout_steps: [
@@ -198,6 +212,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Tempo/Sweet Spot',
     intensity: 'Medium',
     sport: 'Cycling',
+    methodologies: ['pyramidal', 'norwegian'],
     duration_minutes: 60,
     tss: 55,
     workout_steps: [
@@ -215,6 +230,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Tempo/Sweet Spot',
     intensity: 'Medium',
     sport: 'Cycling',
+    methodologies: ['pyramidal', 'norwegian'],
     duration_minutes: 60,
     tss: 62,
     workout_steps: [
@@ -234,6 +250,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Tempo/Sweet Spot',
     intensity: 'Medium',
     sport: 'Cycling',
+    methodologies: ['pyramidal', 'norwegian'],
     duration_minutes: 120,
     tss: 105,
     workout_steps: [
@@ -251,6 +268,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Threshold',
     intensity: 'Hard',
     sport: 'Cycling',
+    methodologies: ['pyramidal', 'norwegian'],
     duration_minutes: 90,
     tss: 85,
     workout_steps: [
@@ -272,6 +290,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Threshold',
     intensity: 'Hard',
     sport: 'Cycling',
+    methodologies: ['pyramidal'],
     duration_minutes: 60,
     tss: 58,
     workout_steps: [
@@ -312,6 +331,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Threshold',
     intensity: 'Hard',
     sport: 'Cycling',
+    methodologies: ['pyramidal', 'norwegian'],
     duration_minutes: 60,
     tss: 68,
     workout_steps: [
@@ -320,6 +340,28 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
       { duration: 5, target_pct: 0.55, label: 'Active recovery spin' },
       { duration: 20, target_pct: 0.98, label: 'Sustained Threshold Rep 2 @ 98% FTP' },
       { duration: 5, target_pct: 0.50, label: 'Spinning cooldown' }
+    ]
+  },
+  {
+    id: 'norwegian_sub_threshold_4x8',
+    title: 'Norwegian Sub-Threshold (4x8m)',
+    description: 'Lactate-controlled Norwegian threshold session: four 8-minute efforts capped at 92-95% FTP with short 2-minute recoveries to accumulate high threshold volume without excess systemic fatigue.',
+    category: 'Threshold',
+    intensity: 'Medium',
+    sport: 'Cycling',
+    methodologies: ['norwegian'],
+    duration_minutes: 75,
+    tss: 74,
+    workout_steps: [
+      { duration: 15, target_pct: 0.58, label: 'Progressive aerobic warmup' },
+      { duration: 8, target_pct: 0.93, label: 'Sub-Threshold Rep 1 @ 93% FTP' },
+      { duration: 2, target_pct: 0.55, label: 'Short recovery spin' },
+      { duration: 8, target_pct: 0.93, label: 'Sub-Threshold Rep 2 @ 93% FTP' },
+      { duration: 2, target_pct: 0.55, label: 'Short recovery spin' },
+      { duration: 8, target_pct: 0.93, label: 'Sub-Threshold Rep 3 @ 93% FTP' },
+      { duration: 2, target_pct: 0.55, label: 'Short recovery spin' },
+      { duration: 8, target_pct: 0.93, label: 'Sub-Threshold Rep 4 @ 93% FTP' },
+      { duration: 22, target_pct: 0.55, label: 'Easy Zone 1/2 cooldown' }
     ]
   },
 
@@ -331,6 +373,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'VO2 Max',
     intensity: 'Hard',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 45,
     tss: 48,
     workout_steps: [
@@ -352,6 +395,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'VO2 Max',
     intensity: 'Hard',
     sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal'],
     duration_minutes: 40,
     tss: 44,
     workout_steps: [
@@ -399,6 +443,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Anaerobic',
     intensity: 'Hard',
     sport: 'Cycling',
+    methodologies: ['polarized'],
     duration_minutes: 40,
     tss: 46,
     workout_steps: [
@@ -459,6 +504,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Anaerobic',
     intensity: 'Hard',
     sport: 'Cycling',
+    methodologies: ['polarized'],
     duration_minutes: 40,
     tss: 52,
     workout_steps: [
@@ -486,6 +532,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Easy',
     sport: 'Running',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 45,
     tss: 35,
     workout_steps: [
@@ -501,6 +548,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Tempo/Sweet Spot',
     intensity: 'Medium',
     sport: 'Running',
+    methodologies: ['pyramidal', 'norwegian'],
     duration_minutes: 60,
     tss: 55,
     workout_steps: [
@@ -516,6 +564,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'VO2 Max',
     intensity: 'Hard',
     sport: 'Running',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 45,
     tss: 50,
     workout_steps: [
@@ -530,6 +579,30 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
       { duration: 10, target_pct: 0.50, label: 'Cool-down jog' }
     ]
   },
+  {
+    id: 'norwegian_threshold_run_5x6m',
+    title: 'Norwegian Threshold Run (5x6m)',
+    description: 'Lactate-controlled running threshold intervals: five 6-minute reps just below lactate threshold with 1-minute walking recoveries.',
+    category: 'Threshold',
+    intensity: 'Medium',
+    sport: 'Running',
+    methodologies: ['norwegian'],
+    duration_minutes: 55,
+    tss: 58,
+    workout_steps: [
+      { duration: 10, target_pct: 0.58, label: 'Easy jog warmup' },
+      { duration: 6, target_pct: 0.92, label: 'Sub-Threshold Rep 1' },
+      { duration: 1, target_pct: 0.45, label: 'Short walk recovery' },
+      { duration: 6, target_pct: 0.92, label: 'Sub-Threshold Rep 2' },
+      { duration: 1, target_pct: 0.45, label: 'Short walk recovery' },
+      { duration: 6, target_pct: 0.92, label: 'Sub-Threshold Rep 3' },
+      { duration: 1, target_pct: 0.45, label: 'Short walk recovery' },
+      { duration: 6, target_pct: 0.92, label: 'Sub-Threshold Rep 4' },
+      { duration: 1, target_pct: 0.45, label: 'Short walk recovery' },
+      { duration: 6, target_pct: 0.92, label: 'Sub-Threshold Rep 5' },
+      { duration: 11, target_pct: 0.52, label: 'Easy cool-down jog' }
+    ]
+  },
 
   // --- SWIMMING ---
   {
@@ -539,6 +612,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Endurance',
     intensity: 'Medium',
     sport: 'Swimming',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 40,
     tss: 30,
     workout_steps: [
@@ -554,6 +628,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Anaerobic',
     intensity: 'Hard',
     sport: 'Swimming',
+    methodologies: ['polarized', 'pyramidal'],
     duration_minutes: 30,
     tss: 35,
     workout_steps: [
@@ -589,6 +664,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Strength & Mobility',
     intensity: 'Medium',
     sport: 'Strength',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 45,
     tss: 30,
     workout_steps: [
@@ -605,6 +681,7 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Strength & Mobility',
     intensity: 'Medium',
     sport: 'Strength',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 60,
     tss: 42,
     workout_steps: [
@@ -621,12 +698,74 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
     category: 'Strength & Mobility',
     intensity: 'Easy',
     sport: 'Mobility',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
     duration_minutes: 30,
     tss: 12,
     workout_steps: [
       { duration: 8, target_pct: 0, label: 'Thoracic & hip flow sequence' },
       { duration: 15, target_pct: 0, label: 'Glute bridges, deadbugs & plank variations' },
       { duration: 7, target_pct: 0, label: 'Guided deep breathing & hamstring release' }
+    ]
+  },
+
+  // --- TESTS ---
+  {
+    id: 'ftp_test_20m',
+    title: '20-Min FTP Test',
+    description: 'Classic Allen & Coggan 20-minute FTP protocol. Includes fast-cadence openers and a 5-minute clearing effort before a 20-minute maximal effort. Set FTP to 95% of your 20-minute average power.',
+    category: 'Tests',
+    intensity: 'Hard',
+    sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
+    duration_minutes: 60,
+    tss: 72,
+    workout_steps: [
+      { duration: 10, target_pct: 0.55, label: 'Easy progressive warmup' },
+      { duration: 1, target_pct: 0.95, label: 'Fast-cadence opener 1 @ 95% FTP' },
+      { duration: 1, target_pct: 0.50, label: 'Easy recovery spin' },
+      { duration: 1, target_pct: 0.95, label: 'Fast-cadence opener 2 @ 95% FTP' },
+      { duration: 1, target_pct: 0.50, label: 'Easy recovery spin' },
+      { duration: 1, target_pct: 0.95, label: 'Fast-cadence opener 3 @ 95% FTP' },
+      { duration: 1, target_pct: 0.50, label: 'Easy recovery spin' },
+      { duration: 5, target_pct: 1.10, label: '5m clearing effort @ 110% FTP' },
+      { duration: 10, target_pct: 0.50, label: 'Easy spin before test' },
+      { duration: 20, target_pct: 1.05, label: '20m All-Out FTP Test (Avg W × 0.95)' },
+      { duration: 9, target_pct: 0.45, label: 'Easy cooldown spin' }
+    ]
+  },
+  {
+    id: 'ftp_ramp_test',
+    title: 'FTP Ramp Test',
+    description: 'Progressive 1-minute step test starting at 46% FTP and increasing +6% every minute until exhaustion. Set your updated FTP to 75% of your highest completed 1-minute power.',
+    category: 'Tests',
+    intensity: 'Hard',
+    sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
+    duration_minutes: 35,
+    tss: 42,
+    workout_steps: [
+      { duration: 5, target_pct: 0.50, label: 'Easy warmup spin' },
+      { duration: 1, target_pct: 0.46, label: 'Ramp Step 1 @ 46% FTP' },
+      { duration: 1, target_pct: 0.52, label: 'Ramp Step 2 @ 52% FTP' },
+      { duration: 1, target_pct: 0.58, label: 'Ramp Step 3 @ 58% FTP' },
+      { duration: 1, target_pct: 0.64, label: 'Ramp Step 4 @ 64% FTP' },
+      { duration: 1, target_pct: 0.70, label: 'Ramp Step 5 @ 70% FTP' },
+      { duration: 1, target_pct: 0.76, label: 'Ramp Step 6 @ 76% FTP' },
+      { duration: 1, target_pct: 0.82, label: 'Ramp Step 7 @ 82% FTP' },
+      { duration: 1, target_pct: 0.88, label: 'Ramp Step 8 @ 88% FTP' },
+      { duration: 1, target_pct: 0.94, label: 'Ramp Step 9 @ 94% FTP' },
+      { duration: 1, target_pct: 1.00, label: 'Ramp Step 10 @ 100% FTP' },
+      { duration: 1, target_pct: 1.06, label: 'Ramp Step 11 @ 106% FTP' },
+      { duration: 1, target_pct: 1.12, label: 'Ramp Step 12 @ 112% FTP' },
+      { duration: 1, target_pct: 1.18, label: 'Ramp Step 13 @ 118% FTP' },
+      { duration: 1, target_pct: 1.24, label: 'Ramp Step 14 @ 124% FTP' },
+      { duration: 1, target_pct: 1.30, label: 'Ramp Step 15 @ 130% FTP' },
+      { duration: 1, target_pct: 1.36, label: 'Ramp Step 16 @ 136% FTP' },
+      { duration: 1, target_pct: 1.42, label: 'Ramp Step 17 @ 142% FTP' },
+      { duration: 1, target_pct: 1.48, label: 'Ramp Step 18 @ 148% FTP' },
+      { duration: 1, target_pct: 1.54, label: 'Ramp Step 19 @ 154% FTP' },
+      { duration: 1, target_pct: 1.60, label: 'Ramp Step 20 @ 160% FTP' },
+      { duration: 10, target_pct: 0.45, label: 'Easy cooldown (FTP = Best 1m × 0.75)' }
     ]
   }
 ];
@@ -666,7 +805,9 @@ export const matchWorkoutToLibrary = (focus: string, duration: number, intensity
 
   // Filter library by closest category
   let candidateCategory: LibraryWorkout['category'][] = [];
-  if (normalizedFocus.includes('vo2') || normalizedFocus.includes('aerobic capacity') || normalizedFocus.includes('norwegian')) {
+  if (normalizedFocus.includes('ftp test') || normalizedFocus.includes('ramp test') || /\b20[- ]?min(?:ute)?\s+test\b/.test(normalizedFocus)) {
+    candidateCategory = ['Tests'];
+  } else if (normalizedFocus.includes('vo2') || normalizedFocus.includes('aerobic capacity') || normalizedFocus.includes('norwegian')) {
     candidateCategory = ['VO2 Max'];
   } else if (normalizedFocus.includes('sprint') || normalizedFocus.includes('anaerobic') || normalizedFocus.includes('burst') || normalizedFocus.includes('micro') || normalizedFocus.includes('ronnestad')) {
     candidateCategory = ['Anaerobic', 'VO2 Max'];

@@ -115,14 +115,50 @@ export const fetchAthleteId = async (apiKey: string): Promise<string> => {
   }
 };
 
+const hasUsableActivityMetrics = (item: any): boolean => {
+  if (!item) return false;
+  const dur = item.moving_time || item.elapsed_time || item.time || item.duration || item.icu_recording_time || 0;
+  const dist = item.distance || item.icu_distance || 0;
+  const load = item.icu_training_load || item.icu_tss || item.training_load || 0;
+  return dur >= 60 || dist >= 100 || load > 0;
+};
+
+const isStravaRestrictedStub = (item: any): boolean => {
+  if (!item || typeof item !== 'object') return false;
+  const sourceUpper = String(item.source || '').trim().toUpperCase();
+  const noteUpper = String(item._note || '').trim().toUpperCase();
+  const isStravaTagged = sourceUpper === 'STRAVA' || noteUpper.includes('STRAVA');
+  if (!isStravaTagged) return false;
+  const hasStartDate = Boolean(item.start_date_local || item.start_date || item.icu_start_date_local);
+  return !hasStartDate || !hasUsableActivityMetrics(item);
+};
+
+const normalizeIntervalsActivity = (item: any): Activity => {
+  const startDateLocal = item.start_date_local || item.start_date || item.icu_start_date_local || '';
+  const type = item.type || item.sport_type || item.activity_type || 'Activity';
+  return {
+    ...item,
+    id: item.id != null ? String(item.id) : `${startDateLocal}-${type}`,
+    start_date_local: startDateLocal,
+    type
+  };
+};
+
 export const fetchActivities = async (
   creds: IntervalsCredentials,
   daysBack: number = 3650,
-  options?: { cachedActivities?: Activity[]; forceFull?: boolean }
+  options?: {
+    cachedActivities?: Activity[];
+    forceFull?: boolean;
+    onSyncMetadata?: (meta: { stravaRestrictedCount: number }) => void;
+  }
 ): Promise<Activity[]> => {
   const { apiKey, athleteId } = creds;
   
-  if (apiKey === 'demo') return getMockActivities();
+  if (apiKey === 'demo') {
+    options?.onSyncMetadata?.({ stravaRestrictedCount: 0 });
+    return getMockActivities();
+  }
   if (!apiKey) throw new Error("API Key is missing.");
 
   const auth = btoa(`API_KEY:${apiKey.trim()}`);
@@ -144,6 +180,7 @@ export const fetchActivities = async (
     : oldestAllowedYear;
 
   const activitiesMap = new Map<string, Activity>();
+  const stravaStubIds = new Set<string>();
   if (canIncremental) {
     cachedList.forEach(item => {
       if (!item || !item.id) return;
@@ -155,7 +192,7 @@ export const fetchActivities = async (
   }
 
   // Helper to fetch a specific date range with automatic 500-limit sub-division
-  const fetchDateRange = async (oldestStr: string, newestStr: string, depth = 0): Promise<Activity[]> => {
+  const fetchDateRange = async (oldestStr: string, newestStr: string, depth = 0): Promise<any[]> => {
     let rateLimitRetries = 0;
     while (rateLimitRetries < 3) {
       try {
@@ -167,29 +204,31 @@ export const fetchActivities = async (
           if (!Array.isArray(data)) return [];
 
           // If Intervals.icu returned ~500 items (or exactly 500), it hit the platform default page limit!
-          // Subdivide the range into two halves to capture all missing rides without truncation
-          if (data.length >= 490 && depth < 2) {
+          // Subdivide the range into two halves to capture all missing activities without truncation
+          if (data.length >= 490 && depth < 4 && oldestStr < newestStr) {
             const startD = new Date(oldestStr + 'T00:00:00');
             const endD = new Date(newestStr + 'T23:59:59');
             const midTime = startD.getTime() + (endD.getTime() - startD.getTime()) / 2;
             const midDate = new Date(midTime);
-            
-            const midStr1 = toLocalDateString(midDate);
-            const midDate2 = new Date(midDate);
-            midDate2.setDate(midDate2.getDate() + 1);
-            const midStr2 = toLocalDateString(midDate2);
+            const midStr = toLocalDateString(midDate);
 
-            const [part1, part2] = await Promise.all([
-              fetchDateRange(oldestStr, midStr1, depth + 1),
-              fetchDateRange(midStr2, newestStr, depth + 1)
-            ]);
+            if (midStr > oldestStr && midStr < newestStr) {
+              const [part1, part2] = await Promise.all([
+                fetchDateRange(oldestStr, midStr, depth + 1),
+                fetchDateRange(midStr, newestStr, depth + 1)
+              ]);
 
-            const combined = [...part1];
-            const seen = new Set(part1.map(p => p.id));
-            part2.forEach(p => {
-              if (!seen.has(p.id)) combined.push(p);
-            });
-            return combined;
+              const combined = [...part1];
+              const seen = new Set(part1.map((p, idx) => String(p?.id ?? `idx1-${idx}`)));
+              part2.forEach((p, idx) => {
+                const key = String(p?.id ?? `idx2-${idx}`);
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  combined.push(p);
+                }
+              });
+              return combined;
+            }
           }
 
           return data;
@@ -253,9 +292,16 @@ export const fetchActivities = async (
           }
         } else {
           emptyStreak = 0;
-          items.forEach(item => {
-            if (item && item.id) {
-              activitiesMap.set(String(item.id), item);
+          items.forEach((rawItem, idx) => {
+            if (!rawItem) return;
+            if (isStravaRestrictedStub(rawItem)) {
+              const stubKey = String(rawItem.id ?? `${yr}-stub-${idx}`);
+              stravaStubIds.add(stubKey);
+              return;
+            }
+            const normalized = normalizeIntervalsActivity(rawItem);
+            if (normalized.id) {
+              activitiesMap.set(String(normalized.id), normalized);
             }
           });
         }
@@ -266,17 +312,19 @@ export const fetchActivities = async (
       }
     }
 
+    options?.onSyncMetadata?.({ stravaRestrictedCount: stravaStubIds.size });
+
     const allActivities = Array.from(activitiesMap.values());
 
     return allActivities
       .filter(item => {
-        const dur = item.moving_time || item.elapsed_time || (item as any).time || (item as any).duration || (item as any).icu_recording_time || 0;
-        const dist = item.distance || (item as any).icu_distance || 0;
-        return dur >= 60 || dist >= 100;
+        if (!item || !item.start_date_local) return false;
+        return hasUsableActivityMetrics(item);
       })
-      .sort((a, b) => b.start_date_local.localeCompare(a.start_date_local));
+      .sort((a, b) => (b.start_date_local || '').localeCompare(a.start_date_local || ''));
   } catch (error: any) {
     console.error('Activities Fetch Error:', error);
+    options?.onSyncMetadata?.({ stravaRestrictedCount: stravaStubIds.size });
     const existing = Array.from(activitiesMap.values());
     if (existing.length > 0) return existing;
     throw error;
@@ -927,16 +975,15 @@ export const classifyActivityRide = (activity: Activity, passedIntervals?: Activ
   const distanceMeters = activity.distance || (activity as any).icu_distance || 0;
   const hours = movingTime / 3600;
 
-  // 1. Walking & Hiking (Check FIRST so a walk is NEVER misclassified or called rest day)
+  // 1. Explicit Walking & Hiking types (Check FIRST so an explicit walk/hike is never misclassified)
   const isWalkType = rawTypeLower === 'walk' || rawTypeLower === 'walking' || rawTypeLower === 'casualwalk' || rawTypeLower === 'nordicwalking';
   const isHikeType = rawTypeLower === 'hike' || rawTypeLower === 'hiking' || rawTypeLower === 'trek' || rawTypeLower === 'trekking';
-  const isWalkName = nameLower.includes('walk') || nameLower.includes('wandelen') || nameLower.includes('wandeling') || nameLower.includes('marche') || nameLower.includes('spaziergang') || nameLower.includes('spazieren') || nameLower.includes('paseo') || nameLower.includes('caminata') || nameLower.includes('passeggiata') || nameLower.includes('camminata');
-  const isHikeName = nameLower.includes('hike') || nameLower.includes('randonnée') || nameLower.includes('trek');
+  const isRunType = rawTypeLower === 'run' || rawTypeLower === 'virtualrun' || rawTypeLower === 'trailrun' || rawTypeLower === 'treadmill' || rawTypeLower.includes('run');
 
-  if (isHikeType || isHikeName) {
+  if (isHikeType) {
     return 'Hike';
   }
-  if (isWalkType || isWalkName) {
+  if (isWalkType) {
     if (distanceMeters >= 10000 || movingTime >= 7200) return 'Long Walk';
     return 'Walk';
   }
@@ -946,15 +993,26 @@ export const classifyActivityRide = (activity: Activity, passedIntervals?: Activ
     return 'Rest Day';
   }
 
-  // 3. Running
-  const isRunType = rawTypeLower === 'run' || rawTypeLower === 'virtualrun' || rawTypeLower === 'trailrun' || rawTypeLower === 'treadmill';
+  // 3. Running (explicit run type or run-named activity)
   const isRunName = (nameLower.startsWith('run') || nameLower.includes(' run') || nameLower.endsWith('run') || nameLower.includes('hardlopen') || nameLower.includes('course à pied') || nameLower.includes('jog') || nameLower.includes('treadmill') || nameLower.includes('lopen')) && !nameLower.includes('ride') && !nameLower.includes('bike') && !nameLower.includes('cycle') && !nameLower.includes('zwift ride');
   if (isRunType || isRunName) {
-    if (rawTypeLower === 'trailrun' || nameLower.includes('trail')) return 'Trail Run';
-    if (rawTypeLower === 'virtualrun' || nameLower.includes('treadmill') || nameLower.includes('zwift run')) return 'Treadmill Run';
+    if (rawTypeLower === 'trailrun' || rawTypeLower === 'trail_run' || nameLower.includes('trail')) return 'Trail Run';
+    if (rawTypeLower === 'virtualrun' || rawTypeLower === 'virtual_run' || rawTypeLower === 'treadmill' || nameLower.includes('treadmill') || nameLower.includes('zwift run')) return 'Treadmill Run';
     if (nameLower.includes('interval') || nameLower.includes('track') || nameLower.includes('reps') || nameLower.includes('tempo')) return 'Interval Run';
     if (movingTime >= 7200 || distanceMeters >= 20000) return 'Long Run';
     return 'Run';
+  }
+
+  // 3b. Name-based Walking & Hiking (when activity type was generic or missing)
+  const isWalkName = nameLower.includes('walk') || nameLower.includes('wandelen') || nameLower.includes('wandeling') || nameLower.includes('marche') || nameLower.includes('spaziergang') || nameLower.includes('spazieren') || nameLower.includes('paseo') || nameLower.includes('caminata') || nameLower.includes('passeggiata') || nameLower.includes('camminata');
+  const isHikeName = nameLower.includes('hike') || nameLower.includes('randonnée') || nameLower.includes('trek');
+
+  if (isHikeName) {
+    return 'Hike';
+  }
+  if (isWalkName) {
+    if (distanceMeters >= 10000 || movingTime >= 7200) return 'Long Walk';
+    return 'Walk';
   }
 
   // 4. Swimming
@@ -1300,7 +1358,7 @@ export const getSportGroup = (sportType?: string): 'cycling' | 'running' | 'swim
   if (lower.includes('ride') || lower.includes('bike') || lower.includes('cycling') || lower === 'virtualride' || lower === 'gravelride' || lower === 'mountainbikeride' || lower === 'ebikeride') {
     return 'cycling';
   }
-  if (lower.includes('run') || lower === 'virtualrun' || lower === 'trailrun') {
+  if (lower.includes('run') || lower === 'virtualrun' || lower === 'trailrun' || lower === 'treadmill') {
     return 'running';
   }
   if (lower.includes('swim') || lower === 'openwaterswim') {

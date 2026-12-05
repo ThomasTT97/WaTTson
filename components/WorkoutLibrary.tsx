@@ -1,10 +1,10 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, Clock, Zap, Calendar, Check, Loader2, ArrowRight, 
-  ChevronRight, X, Activity, Coffee, Bike, Gauge, Flame, TrendingUp, Dumbbell 
+  ChevronRight, X, Activity, Coffee, Bike, Gauge, Flame, TrendingUp, Dumbbell, Timer 
 } from 'lucide-react';
 import { LibraryWorkout, WORKOUT_LIBRARY } from '../services/workoutLibrary';
-import { IntervalsCredentials, PlannedWorkout, formatDuration } from '../types';
+import { IntervalsCredentials, PlannedWorkout, TrainingMethodology, formatDuration } from '../types';
 import { uploadWorkout } from '../services/intervalsService';
 import { 
   VisualProfileChart, 
@@ -18,6 +18,7 @@ interface WorkoutLibraryProps {
   creds: IntervalsCredentials;
   hasRideToday?: boolean;
   allowedSports?: LibraryWorkout['sport'][];
+  trainingMethodology?: TrainingMethodology;
   replaceContext?: {
     dateStr: string;
     dateLabel: string;
@@ -94,6 +95,13 @@ const CATEGORY_META: Record<
     accentText: 'text-teal-400',
     iconBox: 'bg-teal-500/12 border-teal-500/25 text-teal-400',
     activeBorder: 'bg-teal-500/10 border-teal-400/45'
+  },
+  'Tests': {
+    subtitle: 'FTP & benchmarks',
+    icon: Timer,
+    accentText: 'text-cyan-400',
+    iconBox: 'bg-cyan-500/12 border-cyan-500/25 text-cyan-400',
+    activeBorder: 'bg-cyan-500/10 border-cyan-400/45'
   }
 };
 
@@ -102,6 +110,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
   creds,
   hasRideToday = false,
   allowedSports,
+  trainingMethodology,
   replaceContext,
   onSelectForReplace,
   onApplyAsSuggestion,
@@ -111,6 +120,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeCategory, setActiveCategory] = useState<LibraryWorkout['category'] | null>(null);
+  const [showAllMethodologies, setShowAllMethodologies] = useState(false);
   const workoutsPanelRef = useRef<HTMLDivElement | null>(null);
 
   const [selectedWorkout, setSelectedWorkout] = useState<LibraryWorkout | null>(null);
@@ -139,10 +149,19 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
     'Threshold',
     'VO2 Max',
     'Anaerobic',
-    'Strength & Mobility'
+    'Strength & Mobility',
+    'Tests'
   ];
 
-  // Group workouts by category respecting allowedSports
+  // When user switches methodology, re-enable methodology-tailored filtering
+  useEffect(() => {
+    setShowAllMethodologies(false);
+  }, [trainingMethodology]);
+
+  const activeMethodologyFilter =
+    trainingMethodology && !showAllMethodologies ? trainingMethodology : null;
+
+  // Group workouts by category respecting allowedSports and trainingMethodology
   const workoutsByCategory = useMemo(() => {
     const groups: Record<string, LibraryWorkout[]> = {};
     categories.forEach(cat => {
@@ -153,13 +172,23 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
       if (allowedSports && allowedSports.length > 0 && !allowedSports.includes(w.sport)) {
         return;
       }
+      if (activeMethodologyFilter && w.methodologies && !w.methodologies.includes(activeMethodologyFilter)) {
+        return;
+      }
       if (groups[w.category]) {
         groups[w.category].push(w);
       }
     });
 
     return groups;
-  }, [allowedSports]);
+  }, [allowedSports, activeMethodologyFilter]);
+
+  // Clear open category drawer if new sport/methodology filter leaves it empty
+  useEffect(() => {
+    if (activeCategory && (workoutsByCategory[activeCategory] || []).length === 0) {
+      setActiveCategory(null);
+    }
+  }, [activeCategory, workoutsByCategory]);
 
   // Search results across all allowed workouts
   const searchResults = useMemo(() => {
@@ -169,6 +198,9 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
       if (allowedSports && allowedSports.length > 0 && !allowedSports.includes(w.sport)) {
         return false;
       }
+      if (activeMethodologyFilter && w.methodologies && !w.methodologies.includes(activeMethodologyFilter)) {
+        return false;
+      }
       return (
         w.title.toLowerCase().includes(q) ||
         w.category.toLowerCase().includes(q) ||
@@ -176,7 +208,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
         w.description.toLowerCase().includes(q)
       );
     });
-  }, [searchTerm, allowedSports]);
+  }, [searchTerm, allowedSports, activeMethodologyFilter]);
 
   useEffect(() => {
     if (activeCategory && workoutsPanelRef.current) {
@@ -185,6 +217,14 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
   }, [activeCategory]);
 
   const visibleCategories = categories.filter(cat => (workoutsByCategory[cat] || []).length > 0);
+  const totalVisibleWorkouts = visibleCategories.reduce(
+    (sum, cat) => sum + (workoutsByCategory[cat]?.length || 0),
+    0
+  );
+  const methodologyLabel = trainingMethodology
+    ? trainingMethodology.charAt(0).toUpperCase() + trainingMethodology.slice(1)
+    : 'All';
+  const sportsSummary = allowedSports && allowedSports.length > 0 ? allowedSports.join(', ') : 'All sports';
 
   // Format Intervals.icu plain-text format
   const getIntervalsText = (workout: LibraryWorkout) => {
@@ -277,6 +317,7 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
       case 'VO2 Max': return 'text-rose-400 bg-white/[0.03] border-white/10';
       case 'Anaerobic': return 'text-purple-400 bg-white/[0.03] border-white/10';
       case 'Strength & Mobility': return 'text-teal-400 bg-white/[0.03] border-white/10';
+      case 'Tests': return 'text-cyan-400 bg-white/[0.03] border-white/10';
       default: return 'text-slate-400 bg-white/[0.03] border-white/10';
     }
   };
@@ -299,6 +340,35 @@ export const WorkoutLibrary: React.FC<WorkoutLibraryProps> = ({
 
   return (
     <div className="space-y-3.5 animate-in fade-in duration-200">
+      {/* Active Sport & Methodology Filter Summary */}
+      {(trainingMethodology || (allowedSports && allowedSports.length > 0)) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06]">
+          <div className="min-w-0 flex items-center gap-2 flex-wrap text-[11px]">
+            <span className="text-slate-400 font-medium">Showing</span>
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-emerald-300 font-semibold whitespace-nowrap">
+              {activeMethodologyFilter ? `${methodologyLabel} library` : 'All methodologies'}
+            </span>
+            <span className="text-slate-500" aria-hidden="true">·</span>
+            <span className="text-slate-300 font-medium truncate">
+              {sportsSummary}
+            </span>
+            <span className="text-slate-500" aria-hidden="true">·</span>
+            <span className="text-slate-400 font-mono tabular-nums whitespace-nowrap">
+              {totalVisibleWorkouts} {totalVisibleWorkouts === 1 ? 'workout' : 'workouts'}
+            </span>
+          </div>
+          {trainingMethodology && (
+            <button
+              type="button"
+              onClick={() => setShowAllMethodologies(prev => !prev)}
+              className="text-[11px] font-semibold text-slate-300 hover:text-white px-2.5 py-1 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {showAllMethodologies ? `Only ${methodologyLabel}` : 'Show all methods'}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Search Input */}
       <div className="relative">
         <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={13} />
