@@ -204,10 +204,8 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
     });
 
     // Whitelist only safe, lightweight coaching models
-    const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
-    const baseModels = options?.preferFlashLite === false
-      ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
-      : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
+    const allowedModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+    const baseModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
     const models = orderModelsByCooldown(baseModels);
 
     let lastError: any = null;
@@ -219,23 +217,7 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
         const safeConfig: Record<string, any> = {
           ...(params?.config || {})
         };
-        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
-        if (supportsThinkingLevel) {
-          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
-          const thinkingLevel = model === 'gemini-3.1-flash-lite'
-            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
-            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
-          safeConfig.thinkingConfig = { thinkingLevel };
-        } else {
-          delete safeConfig.thinkingConfig;
-        }
-
-        if (model.startsWith('gemini-3.8') || model.startsWith('gemini-4')) {
-          delete safeConfig.temperature;
-          delete safeConfig.topP;
-          delete safeConfig.topK;
-          delete safeConfig.candidateCount;
-        }
+        delete safeConfig.thinkingConfig;
 
         const response = await ai.models.generateContent({
           ...(params || {}),
@@ -313,10 +295,8 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
       }
     });
 
-    const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
-    const baseModels = options?.preferFlashLite === false
-      ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
-      : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash'];
+    const allowedModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+    const baseModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
     const models = orderModelsByCooldown(baseModels);
 
     // Setup Server-Sent Events headers
@@ -344,23 +324,7 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
         const safeConfig: Record<string, any> = {
           ...(params?.config || {})
         };
-        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
-        if (supportsThinkingLevel) {
-          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
-          const thinkingLevel = model === 'gemini-3.1-flash-lite'
-            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
-            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
-          safeConfig.thinkingConfig = { thinkingLevel };
-        } else {
-          delete safeConfig.thinkingConfig;
-        }
-
-        if (model.startsWith('gemini-3.8') || model.startsWith('gemini-4')) {
-          delete safeConfig.temperature;
-          delete safeConfig.topP;
-          delete safeConfig.topK;
-          delete safeConfig.candidateCount;
-        }
+        delete safeConfig.thinkingConfig;
 
         const responseStream = await ai.models.generateContentStream({
           ...(params || {}),
