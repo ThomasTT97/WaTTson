@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -53,10 +53,10 @@ import { WorkoutLibrary } from './components/WorkoutLibrary';
 import { ChangelogModal } from './components/ChangelogModal';
 import { PlanUpdateProgressCard } from './components/PlanUpdateProgressCard';
 import { APP_VERSION, APP_RELEASES, LATEST_RELEASE, LAST_SEEN_VERSION_KEY } from './services/changelog';
-const RiderPowerCurve = lazy(() => import('./components/RiderPowerCurve').then(m => ({ default: m.RiderPowerCurve })));
-const AerobicEfficiencyDecouplingChart = lazy(() => import('./components/AerobicEfficiencyDecouplingChart').then(m => ({ default: m.AerobicEfficiencyDecouplingChart })));
-const CoachingModal = lazy(() => import('./components/CoachingModal').then(m => ({ default: m.CoachingModal })));
-const MethodologyInfo = lazy(() => import('./components/MethodologyInfo').then(m => ({ default: m.MethodologyInfo })));
+import { RiderPowerCurve } from './components/RiderPowerCurve';
+import { AerobicEfficiencyDecouplingChart } from './components/AerobicEfficiencyDecouplingChart';
+import { CoachingModal } from './components/CoachingModal';
+import { MethodologyInfo } from './components/MethodologyInfo';
 import { LibraryWorkout } from './services/workoutLibrary';
 import { generateDataDrivenRestRationale } from './services/restRationaleService';
 import { StepLabel, getStepPhaseLabel, GroupedWorkoutStepsList, scaleLabelWatts, isEnduranceWorkout, VisualProfileChart, calculateWorkoutAverageWatts } from './components/StepLabel';
@@ -3910,24 +3910,20 @@ const App: React.FC = () => {
 
           {riderProfileTab === "power" && (
             <div className="animate-in fade-in duration-200">
-              <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading power curve...</div>}>
-                <RiderPowerCurve
-                  powerCurves={powerCurves || []}
-                  athleteType={userProfile.athlete_type}
-                  ftp={ftp || undefined}
-                />
-              </Suspense>
+              <RiderPowerCurve
+                powerCurves={powerCurves || []}
+                athleteType={userProfile.athlete_type}
+                ftp={ftp || undefined}
+              />
             </div>
           )}
 
           {riderProfileTab === "aerobic" && (
             <div className="animate-in fade-in duration-200">
-              <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading efficiency chart...</div>}>
-                <AerobicEfficiencyDecouplingChart
-                  activities={activities || []}
-                  ftp={ftp || undefined}
-                />
-              </Suspense>
+              <AerobicEfficiencyDecouplingChart
+                activities={activities || []}
+                ftp={ftp || undefined}
+              />
             </div>
           )}
         </div>
@@ -5516,9 +5512,7 @@ const App: React.FC = () => {
                           })}
                         </div>
                       </div>
-                      <Suspense fallback={null}>
-                        <MethodologyInfo />
-                      </Suspense>
+                      <MethodologyInfo />
                       </div>
                     </div>
                   </div>
@@ -6348,16 +6342,14 @@ const App: React.FC = () => {
 
       {/* Past Ride Detail Modal */}
       {selectedActivity && creds && (
-        <Suspense fallback={null}>
-          <CoachingModal 
-            activity={selectedActivity} 
-            creds={creds} 
-            onClose={() => setSelectedActivity(null)} 
-            userGoal={userGoal} 
-            ftp={ftp || undefined}
-            allActivities={activities || undefined}
-          />
-        </Suspense>
+        <CoachingModal 
+          activity={selectedActivity} 
+          creds={creds} 
+          onClose={() => setSelectedActivity(null)} 
+          userGoal={userGoal} 
+          ftp={ftp || undefined}
+          allActivities={activities || undefined}
+        />
       )}
 
       {/* Plan & Change Modal */}

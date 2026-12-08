@@ -713,7 +713,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
             <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
               <span className="text-[10px] text-slate-500 block">Readiness</span>
               <span className="text-sm font-bold text-emerald-400 font-mono tabular-nums">
-                {latestReadiness ? `${Math.round(latestReadiness)}%` : '—'}
+                {latestReadiness
+                  ? `${latestReadiness > 10 ? Math.round(latestReadiness / 10) : Math.round(latestReadiness)}/10`
+                  : '—'}
               </span>
             </div>
             <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05]">
