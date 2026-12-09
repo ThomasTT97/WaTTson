@@ -17,6 +17,30 @@ export const LAST_SEEN_VERSION_KEY = 'wattson_last_seen_version';
 
 export const APP_RELEASES: AppReleaseEntry[] = [
   {
+    version: '1.4.0',
+    date: 'Dec 2026',
+    title: 'Multi-Provider LLM Failover & System Status',
+    summary: 'Expanded AI resilience with external free-tier LLM fallback routing, a live chat model switcher, and a dedicated System Status overview.',
+    changes: [
+      {
+        type: 'New',
+        text: 'Extended the AI fallback chain across Google Gemini, Groq, Cerebras, Mistral AI, OpenRouter, and GitHub Models with automatic rate-limit cooldowns and failover.'
+      },
+      {
+        type: 'New',
+        text: 'Added a System Status overview in Profile settings featuring a pinned summary strip alongside expandable Intervals.icu API and LLM Fallback Chain telemetry.'
+      },
+      {
+        type: 'New',
+        text: 'Added a model switcher at the top of the waTTson chat view so you can swap between Auto failover and any configured LLM.'
+      },
+      {
+        type: 'Improved',
+        text: 'Live session AI telemetry tracks which provider and model handled each coaching response, plan update, and analysis.'
+      }
+    ]
+  },
+  {
     version: '1.3.0',
     date: 'Dec 2026',
     title: 'Responsive Desktop & Tablet Layout',
