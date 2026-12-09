@@ -22,9 +22,13 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   const clientCheck = validateWattsonClient(context.request);
   if (clientCheck) return clientCheck;
 
-  const snapshot = getLlmStatusSnapshot(context.env);
+  const snapshot = getLlmStatusSnapshot(context.env, 'Cloudflare Pages');
   return new Response(JSON.stringify(snapshot), {
     status: 200,
-    headers: { 'Content-Type': 'application/json' }
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      'Pragma': 'no-cache'
+    }
   });
 }

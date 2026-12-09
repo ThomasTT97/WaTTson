@@ -56,6 +56,7 @@ export interface LlmModelStatusItem {
 
 export interface LlmStatusSnapshot {
   checkedAt: number;
+  runtime?: string;
   totalModels: number;
   configuredModels: number;
   readyModels: number;
@@ -327,7 +328,8 @@ const recordModelFailure = (
 };
 
 export const getLlmStatusSnapshot = (
-  env: Record<string, string | undefined>
+  env: Record<string, string | undefined>,
+  runtime?: string
 ): LlmStatusSnapshot => {
   const now = Date.now();
   const configuredProviderSet = new Set<LlmProviderId>();
@@ -374,6 +376,7 @@ export const getLlmStatusSnapshot = (
 
   return {
     checkedAt: now,
+    ...(runtime ? { runtime } : {}),
     totalModels: models.length,
     configuredModels: models.filter(m => m.configured).length,
     readyModels: models.filter(m => m.status === 'ready').length,

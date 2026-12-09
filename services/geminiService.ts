@@ -42,6 +42,7 @@ export interface LlmModelStatusItem {
 
 export interface LlmStatusSnapshot {
   checkedAt: number;
+  runtime?: string;
   totalModels: number;
   configuredModels: number;
   readyModels: number;
@@ -135,9 +136,11 @@ export const subscribeLlmTelemetry = (listener: () => void): (() => void) => {
 };
 
 export const fetchLlmSystemStatus = async (): Promise<LlmStatusSnapshot> => {
-  const response = await fetch('/api/llm/status', {
+  const response = await fetch(`/api/llm/status?t=${Date.now()}`, {
     method: 'GET',
+    cache: 'no-store',
     headers: {
+      'Cache-Control': 'no-cache',
       'x-wattson-client': 'app',
       'x-wattson-app-id': 'c1b22b2d-9717-465e-bcf5-f44e5221095e'
     }

@@ -338,7 +338,7 @@ export const SystemStatusPanel: React.FC<SystemStatusPanelProps> = ({
               </div>
               <p className={`text-[11px] mt-0.5 font-mono tabular-nums truncate ${llmStatusError ? 'text-rose-300' : 'text-slate-400'}`}>
                 {llmChainExpanded
-                  ? 'Ordered failover across Google Gemini and configured external free-tier providers'
+                  ? `Ordered failover across configured free-tier providers${llmStatus?.runtime ? ` · ${llmStatus.runtime}` : ''}`
                   : llmCompactSummary}
               </p>
             </div>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wattson-v2';
+const CACHE_NAME = 'wattson-v4';
 
 // External assets that must be cached for the UI to look good offline
 const EXTERNAL_ASSETS = [
@@ -39,8 +39,13 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // 1. Ignore API calls to Intervals.icu or Google GenAI (Network Only)
-  if (event.request.url.includes('intervals.icu/api') || event.request.url.includes('generativelanguage.googleapis.com')) {
+  // 1. Ignore API calls to backend functions, Intervals.icu, or Google GenAI (Network Only)
+  if (
+    event.request.method !== 'GET' ||
+    event.request.url.includes('/api/') ||
+    event.request.url.includes('intervals.icu/api') ||
+    event.request.url.includes('generativelanguage.googleapis.com')
+  ) {
     return;
   }
 

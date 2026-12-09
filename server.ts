@@ -95,7 +95,9 @@ app.get('/api/llm/status', (req, res) => {
   if (!clientHeader || appIdHeader !== EXPECTED_APP_ID) {
     return res.status(403).json({ error: 'Direct access forbidden. Requests must originate from the waTTson client.' });
   }
-  return res.json(getLlmStatusSnapshot(process.env));
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  return res.json(getLlmStatusSnapshot(process.env, 'Node / Cloud Run'));
 });
 
 // Server-side multi-provider LLM endpoint (Google Gemini primary + external free-tier fallbacks)
