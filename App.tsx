@@ -4457,15 +4457,24 @@ const App: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="px-3.5 py-2 border-t border-white/[0.06] bg-white/[0.015] space-y-1">
-                      {llmStatus?.runtime && (
-                        <p className="text-[10px] font-mono text-slate-500 truncate">
-                          {llmStatus.runtime}
-                          {llmStatus.host ? ` · ${llmStatus.host}` : ''}
-                          {llmStatus.detectedEnvVars && llmStatus.detectedEnvVars.length > 0
-                            ? ` · Keys: ${llmStatus.detectedEnvVars.join(', ')}`
-                            : ''}
-                        </p>
+                    <div className="px-3.5 py-2.5 border-t border-white/[0.06] bg-white/[0.015] space-y-1.5">
+                      {llmStatus && (
+                        <>
+                          <p className="text-[10px] font-mono text-slate-400 truncate">
+                            {llmStatus.runtime || 'Server'}
+                            {llmStatus.host ? ` · ${llmStatus.host}` : ''}
+                            {llmStatus.detectedEnvVars && llmStatus.detectedEnvVars.length > 0
+                              ? ` · Keys: ${llmStatus.detectedEnvVars.join(', ')}`
+                              : ''}
+                          </p>
+                          {llmStatus.configuredProviders.length <= 1 && (
+                            <p className="text-[10.5px] leading-snug text-amber-300/90 bg-amber-500/[0.07] border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                              {llmStatus.runtime?.includes('Cloud Run')
+                                ? 'Cloudflare secrets (e.g. GROQ_API_KEY) do not apply on AI Studio Run URLs. Open your Cloudflare Pages URL or add secrets in this runtime.'
+                                : 'No external keys (e.g. GROQ_API_KEY) found in this deployment env. Ensure it is set in Production and trigger a new Cloudflare deploy.'}
+                            </p>
+                          )}
+                        </>
                       )}
                       <button
                         type="button"

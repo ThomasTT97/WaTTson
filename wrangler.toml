@@ -1,6 +1,7 @@
 name = "wattson-coach"
 compatibility_date = "2024-11-01"
 pages_build_output_dir = "dist"
+keep_vars = true
 
 # Cloudflare Pages Configuration:
 # - Build command: npm run build
