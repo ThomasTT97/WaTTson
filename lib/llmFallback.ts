@@ -100,7 +100,7 @@ export const LLM_FALLBACK_CHAIN: LlmModelSpec[] = [
     provider: 'groq',
     providerLabel: 'Groq',
     displayName: 'Llama 3.3 70B Versatile',
-    envKeys: ['GROQ_API_KEY', 'API_Groq', 'API_GROQ'],
+    envKeys: ['GROQ_API_KEY', 'API_Groq', 'API_GROQ', 'GROQ_KEY'],
     primaryEnvVar: 'GROQ_API_KEY',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
     tierLabel: 'Free Tier',
@@ -112,7 +112,7 @@ export const LLM_FALLBACK_CHAIN: LlmModelSpec[] = [
     provider: 'groq',
     providerLabel: 'Groq',
     displayName: 'Llama 3.1 8B Instant',
-    envKeys: ['GROQ_API_KEY', 'API_Groq', 'API_GROQ'],
+    envKeys: ['GROQ_API_KEY', 'API_Groq', 'API_GROQ', 'GROQ_KEY'],
     primaryEnvVar: 'GROQ_API_KEY',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
     tierLabel: 'Free Tier',
@@ -210,12 +210,37 @@ export const resolveProviderApiKey = (
   spec: LlmModelSpec,
   env: Record<string, string | undefined>
 ): string | undefined => {
-  for (const keyName of spec.envKeys) {
-    const val = env[keyName];
-    if (typeof val === 'string' && val.trim().length > 0) {
-      return val.trim();
+  const sources: Array<Record<string, string | undefined>> = [];
+  if (env && typeof env === 'object') {
+    sources.push(env);
+  }
+  if (typeof process !== 'undefined' && process?.env && process.env !== env) {
+    sources.push(process.env);
+  }
+
+  for (const source of sources) {
+    for (const keyName of spec.envKeys) {
+      const val = source[keyName];
+      if (typeof val === 'string' && val.trim().length > 0) {
+        return val.trim();
+      }
     }
   }
+
+  const normalizedTargets = new Set(spec.envKeys.map(k => k.trim().toLowerCase()));
+  for (const source of sources) {
+    try {
+      for (const actualKey of Object.keys(source)) {
+        if (normalizedTargets.has(actualKey.trim().toLowerCase())) {
+          const val = source[actualKey];
+          if (typeof val === 'string' && val.trim().length > 0) {
+            return val.trim();
+          }
+        }
+      }
+    } catch {}
+  }
+
   return undefined;
 };
 
