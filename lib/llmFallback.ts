@@ -57,6 +57,8 @@ export interface LlmModelStatusItem {
 export interface LlmStatusSnapshot {
   checkedAt: number;
   runtime?: string;
+  host?: string;
+  detectedEnvVars?: string[];
   totalModels: number;
   configuredModels: number;
   readyModels: number;
@@ -97,34 +99,46 @@ export const LLM_FALLBACK_CHAIN: LlmModelSpec[] = [
     notes: 'Primary reasoning fallback'
   },
   {
-    id: 'llama-3.3-70b-versatile',
+    id: 'openai/gpt-oss-120b',
     provider: 'groq',
     providerLabel: 'Groq',
-    displayName: 'Llama 3.3 70B Versatile',
+    displayName: 'GPT-OSS 120B',
     envKeys: ['GROQ_API_KEY', 'API_Groq', 'API_GROQ', 'GROQ_KEY'],
     primaryEnvVar: 'GROQ_API_KEY',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
     tierLabel: 'Free Tier',
     supportsJsonObject: true,
-    notes: 'High-speed LPU inference'
+    notes: 'High-speed Groq LPU flagship (~500 tps)'
   },
   {
-    id: 'llama-3.1-8b-instant',
+    id: 'openai/gpt-oss-20b',
     provider: 'groq',
     providerLabel: 'Groq',
-    displayName: 'Llama 3.1 8B Instant',
+    displayName: 'GPT-OSS 20B',
     envKeys: ['GROQ_API_KEY', 'API_Groq', 'API_GROQ', 'GROQ_KEY'],
     primaryEnvVar: 'GROQ_API_KEY',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
     tierLabel: 'Free Tier',
     supportsJsonObject: true,
-    notes: 'Low-latency Groq fallback'
+    notes: 'Ultra-fast Groq LPU fallback'
   },
   {
-    id: 'llama-3.3-70b',
+    id: 'qwen/qwen3.8-27b',
+    provider: 'groq',
+    providerLabel: 'Groq',
+    displayName: 'Qwen 3.8 27B',
+    envKeys: ['GROQ_API_KEY', 'API_Groq', 'API_GROQ', 'GROQ_KEY'],
+    primaryEnvVar: 'GROQ_API_KEY',
+    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+    tierLabel: 'Free Tier',
+    supportsJsonObject: true,
+    notes: 'Groq multilingual reasoning model'
+  },
+  {
+    id: 'gpt-oss-120b',
     provider: 'cerebras',
     providerLabel: 'Cerebras',
-    displayName: 'Llama 3.3 70B',
+    displayName: 'GPT-OSS 120B (Cerebras)',
     envKeys: ['CEREBRAS_API_KEY'],
     primaryEnvVar: 'CEREBRAS_API_KEY',
     endpoint: 'https://api.cerebras.ai/v1/chat/completions',
@@ -133,10 +147,22 @@ export const LLM_FALLBACK_CHAIN: LlmModelSpec[] = [
     notes: 'Wafer-scale fast inference'
   },
   {
+    id: 'qwen-3.8-27b',
+    provider: 'cerebras',
+    providerLabel: 'Cerebras',
+    displayName: 'Qwen 3.8 27B (Cerebras)',
+    envKeys: ['CEREBRAS_API_KEY'],
+    primaryEnvVar: 'CEREBRAS_API_KEY',
+    endpoint: 'https://api.cerebras.ai/v1/chat/completions',
+    tierLabel: 'Free Tier',
+    supportsJsonObject: true,
+    notes: 'Cerebras shared inference fallback'
+  },
+  {
     id: 'mistral-small-latest',
     provider: 'mistral',
     providerLabel: 'Mistral AI',
-    displayName: 'Mistral Small',
+    displayName: 'Mistral Small 4',
     envKeys: ['MISTRAL_API_KEY'],
     primaryEnvVar: 'MISTRAL_API_KEY',
     endpoint: 'https://api.mistral.ai/v1/chat/completions',
@@ -145,40 +171,28 @@ export const LLM_FALLBACK_CHAIN: LlmModelSpec[] = [
     notes: 'Mistral Experiment free tier'
   },
   {
-    id: 'meta-llama/llama-3.3-70b-instruct:free',
+    id: 'openrouter/free',
     provider: 'openrouter',
-    providerLabel: 'OpenRouter',
-    displayName: 'Llama 3.3 70B Instruct (:free)',
+    providerLabel: 'OpenRouter Free',
+    displayName: 'OpenRouter Free Router',
     envKeys: ['OPENROUTER_API_KEY'],
     primaryEnvVar: 'OPENROUTER_API_KEY',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
     tierLabel: 'Free Tier',
     supportsJsonObject: false,
-    notes: 'OpenRouter free community route'
+    notes: 'Automatic free community model router'
   },
   {
-    id: 'qwen/qwen-2.5-72b-instruct:free',
-    provider: 'openrouter',
-    providerLabel: 'OpenRouter',
-    displayName: 'Qwen 2.5 72B Instruct (:free)',
-    envKeys: ['OPENROUTER_API_KEY'],
-    primaryEnvVar: 'OPENROUTER_API_KEY',
-    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-    tierLabel: 'Free Tier',
-    supportsJsonObject: false,
-    notes: 'OpenRouter secondary free route'
-  },
-  {
-    id: 'gpt-4o-mini',
+    id: 'openai/gpt-4o-mini',
     provider: 'github',
     providerLabel: 'GitHub Models',
-    displayName: 'GPT-4o mini',
+    displayName: 'GPT-4o mini (GitHub)',
     envKeys: ['GITHUB_MODELS_TOKEN', 'GITHUB_TOKEN'],
     primaryEnvVar: 'GITHUB_MODELS_TOKEN',
-    endpoint: 'https://models.inference.ai.azure.com/chat/completions',
+    endpoint: 'https://models.github.ai/inference/chat/completions',
     tierLabel: 'Free Tier',
     supportsJsonObject: true,
-    notes: 'GitHub Models free rate-limited tier'
+    notes: 'GitHub Models inference API'
   }
 ];
 
@@ -207,10 +221,10 @@ const getOrCreateTelemetry = (spec: LlmModelSpec): LlmModelTelemetry => {
   return entry;
 };
 
-export const resolveProviderApiKey = (
+const resolveProviderApiKeyMatch = (
   spec: LlmModelSpec,
   env: Record<string, string | undefined>
-): string | undefined => {
+): { apiKey: string; matchedVar: string } | undefined => {
   const sources: Array<Record<string, string | undefined>> = [];
   if (env && typeof env === 'object') {
     sources.push(env);
@@ -223,7 +237,7 @@ export const resolveProviderApiKey = (
     for (const keyName of spec.envKeys) {
       const val = source[keyName];
       if (typeof val === 'string' && val.trim().length > 0) {
-        return val.trim();
+        return { apiKey: val.trim(), matchedVar: keyName };
       }
     }
   }
@@ -235,7 +249,7 @@ export const resolveProviderApiKey = (
         if (normalizedTargets.has(actualKey.trim().toLowerCase())) {
           const val = source[actualKey];
           if (typeof val === 'string' && val.trim().length > 0) {
-            return val.trim();
+            return { apiKey: val.trim(), matchedVar: actualKey };
           }
         }
       }
@@ -244,6 +258,11 @@ export const resolveProviderApiKey = (
 
   return undefined;
 };
+
+export const resolveProviderApiKey = (
+  spec: LlmModelSpec,
+  env: Record<string, string | undefined>
+): string | undefined => resolveProviderApiKeyMatch(spec, env)?.apiKey;
 
 const getOrderedChain = (
   env: Record<string, string | undefined>,
@@ -329,14 +348,20 @@ const recordModelFailure = (
 
 export const getLlmStatusSnapshot = (
   env: Record<string, string | undefined>,
-  runtime?: string
+  runtime?: string,
+  host?: string
 ): LlmStatusSnapshot => {
   const now = Date.now();
   const configuredProviderSet = new Set<LlmProviderId>();
+  const detectedEnvVarSet = new Set<string>();
 
   const models: LlmModelStatusItem[] = LLM_FALLBACK_CHAIN.map((spec, idx) => {
-    const configured = Boolean(resolveProviderApiKey(spec, env));
-    if (configured) configuredProviderSet.add(spec.provider);
+    const match = resolveProviderApiKeyMatch(spec, env);
+    const configured = Boolean(match);
+    if (match) {
+      configuredProviderSet.add(spec.provider);
+      detectedEnvVarSet.add(match.matchedVar);
+    }
 
     const t = getOrCreateTelemetry(spec);
     const cooldownRemainingSec = configured && t.cooldownUntil > now
@@ -377,6 +402,8 @@ export const getLlmStatusSnapshot = (
   return {
     checkedAt: now,
     ...(runtime ? { runtime } : {}),
+    ...(host ? { host } : {}),
+    detectedEnvVars: Array.from(detectedEnvVarSet),
     totalModels: models.length,
     configuredModels: models.filter(m => m.configured).length,
     readyModels: models.filter(m => m.status === 'ready').length,
@@ -515,6 +542,16 @@ const describeResponseSchema = (schema: any, depth = 0): string => {
   return rawType.toLowerCase();
 };
 
+const compactTextForExternalProvider = (text: string, maxChars: number): string => {
+  if (!text || text.length <= maxChars) return text;
+  const headChars = Math.floor(maxChars * 0.65);
+  const tailChars = Math.max(500, maxChars - headChars - 80);
+  return `${text.slice(0, headChars)}\n\n...[abbreviated for provider context limit]...\n\n${text.slice(-tailChars)}`;
+};
+
+const stripReasoningTags = (text: string): string =>
+  text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
 const convertParamsToOpenAiPayload = (
   spec: LlmModelSpec,
   params: any,
@@ -525,6 +562,9 @@ const convertParamsToOpenAiPayload = (
   const wantsJson = config?.responseMimeType === 'application/json';
 
   let systemText = typeof config?.systemInstruction === 'string' ? config.systemInstruction.trim() : '';
+  if (systemText.length > 14000) {
+    systemText = compactTextForExternalProvider(systemText, 14000);
+  }
   if (wantsJson) {
     const schemaSummary = config?.responseSchema
       ? `\nRequired JSON schema shape: ${describeResponseSchema(config.responseSchema)}`
@@ -537,26 +577,37 @@ const convertParamsToOpenAiPayload = (
     messages.push({ role: 'system', content: systemText });
   }
 
+  const rawTurns: OpenAiChatMessage[] = [];
   const contents = params?.contents;
   if (typeof contents === 'string') {
-    messages.push({ role: 'user', content: contents });
+    rawTurns.push({ role: 'user', content: contents });
   } else if (Array.isArray(contents)) {
     for (const item of contents) {
       if (typeof item === 'string') {
-        messages.push({ role: 'user', content: item });
+        rawTurns.push({ role: 'user', content: item });
       } else if (item && typeof item === 'object') {
         const role: 'user' | 'assistant' = item.role === 'model' || item.role === 'assistant' ? 'assistant' : 'user';
         const text = extractPartsText(item.parts) || (typeof item.text === 'string' ? item.text : '');
         if (text.trim().length > 0) {
-          messages.push({ role, content: text });
+          rawTurns.push({ role, content: text });
         }
       }
     }
   } else if (contents && typeof contents === 'object') {
     const text = extractPartsText(contents.parts) || (typeof contents.text === 'string' ? contents.text : '');
     if (text.trim().length > 0) {
-      messages.push({ role: 'user', content: text });
+      rawTurns.push({ role: 'user', content: text });
     }
+  }
+
+  // Keep conversation turns bounded for free-tier TPM caps while always preserving the latest turn
+  const totalTurnChars = rawTurns.reduce((sum, t) => sum + t.content.length, 0);
+  const keptTurns = totalTurnChars > 10000 && rawTurns.length > 6 ? rawTurns.slice(-6) : rawTurns;
+  for (const turn of keptTurns) {
+    messages.push({
+      role: turn.role,
+      content: turn.content.length > 12000 ? compactTextForExternalProvider(turn.content, 12000) : turn.content
+    });
   }
 
   if (messages.length === 0) {
@@ -574,6 +625,12 @@ const convertParamsToOpenAiPayload = (
   }
   if (typeof config?.maxOutputTokens === 'number') {
     payload.max_tokens = config.maxOutputTokens;
+  }
+  if (
+    (spec.provider === 'groq' || spec.provider === 'cerebras') &&
+    spec.id.includes('gpt-oss')
+  ) {
+    payload.reasoning_effort = 'low';
   }
   if (wantsJson && spec.supportsJsonObject && !stream) {
     payload.response_format = { type: 'json_object' };
@@ -593,7 +650,8 @@ const callOpenAiCompatibleGenerate = async (
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'Authorization': `Bearer ${apiKey}`
+    'Authorization': `Bearer ${apiKey}`,
+    'User-Agent': 'waTTson-Coach/1.4'
   };
   if (spec.provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://wattson-coach.pages.dev';
@@ -624,13 +682,14 @@ const callOpenAiCompatibleGenerate = async (
 
   const data = await response.json() as any;
   const content = data?.choices?.[0]?.message?.content;
-  const text = typeof content === 'string'
+  const rawText = typeof content === 'string'
     ? content
     : Array.isArray(content)
       ? content.map((c: any) => c?.text || '').join('')
       : '';
+  const text = stripReasoningTags(rawText);
 
-  if (!text || !text.trim()) {
+  if (!text) {
     throw new Error(`${spec.providerLabel} (${spec.id}) returned an empty response.`);
   }
   return text;
@@ -648,7 +707,8 @@ const callOpenAiCompatibleStream = async (
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'Authorization': `Bearer ${apiKey}`
+    'Authorization': `Bearer ${apiKey}`,
+    'User-Agent': 'waTTson-Coach/1.4'
   };
   if (spec.provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://wattson-coach.pages.dev';
@@ -681,6 +741,30 @@ const callOpenAiCompatibleStream = async (
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let emitted = false;
+  let inThinkBlock = false;
+  let streamErrMessage: string | null = null;
+
+  const filterStreamDelta = (delta: string): string => {
+    let out = delta;
+    if (inThinkBlock) {
+      const closeIdx = out.indexOf('</think>');
+      if (closeIdx === -1) return '';
+      inThinkBlock = false;
+      out = out.slice(closeIdx + 8);
+    }
+    while (true) {
+      const openIdx = out.indexOf('<think>');
+      if (openIdx === -1) break;
+      const closeIdx = out.indexOf('</think>', openIdx + 7);
+      if (closeIdx === -1) {
+        inThinkBlock = true;
+        out = out.slice(0, openIdx);
+        break;
+      }
+      out = out.slice(0, openIdx) + out.slice(closeIdx + 8);
+    }
+    return out;
+  };
 
   const handleLine = (line: string) => {
     const trimmed = line.trim();
@@ -689,10 +773,17 @@ const callOpenAiCompatibleStream = async (
     if (!raw || raw === '[DONE]') return;
     try {
       const parsed = JSON.parse(raw);
+      if (parsed?.error?.message) {
+        streamErrMessage = String(parsed.error.message);
+        return;
+      }
       const delta = parsed?.choices?.[0]?.delta?.content ?? parsed?.choices?.[0]?.message?.content;
       if (typeof delta === 'string' && delta.length > 0) {
-        emitted = true;
-        onChunk(delta);
+        const cleanDelta = filterStreamDelta(delta);
+        if (cleanDelta.length > 0) {
+          emitted = true;
+          onChunk(cleanDelta);
+        }
       }
     } catch {}
   };
@@ -706,9 +797,15 @@ const callOpenAiCompatibleStream = async (
     for (const line of lines) {
       handleLine(line);
     }
+    if (streamErrMessage) {
+      throw new Error(`${spec.providerLabel} (${spec.id}): ${streamErrMessage}`);
+    }
   }
   if (buffer.trim()) {
     handleLine(buffer);
+    if (streamErrMessage) {
+      throw new Error(`${spec.providerLabel} (${spec.id}): ${streamErrMessage}`);
+    }
   }
 
   if (!emitted) {

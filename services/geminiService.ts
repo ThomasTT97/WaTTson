@@ -43,6 +43,8 @@ export interface LlmModelStatusItem {
 export interface LlmStatusSnapshot {
   checkedAt: number;
   runtime?: string;
+  host?: string;
+  detectedEnvVars?: string[];
   totalModels: number;
   configuredModels: number;
   readyModels: number;

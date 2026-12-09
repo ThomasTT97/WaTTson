@@ -22,7 +22,15 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   const clientCheck = validateWattsonClient(context.request);
   if (clientCheck) return clientCheck;
 
-  const snapshot = getLlmStatusSnapshot(context.env, 'Cloudflare Pages');
+  const requestHost = (() => {
+    try {
+      return new URL(context.request.url).hostname;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  const snapshot = getLlmStatusSnapshot(context.env, 'Cloudflare Pages', requestHost);
   return new Response(JSON.stringify(snapshot), {
     status: 200,
     headers: {

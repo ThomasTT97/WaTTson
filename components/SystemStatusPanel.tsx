@@ -338,7 +338,11 @@ export const SystemStatusPanel: React.FC<SystemStatusPanelProps> = ({
               </div>
               <p className={`text-[11px] mt-0.5 font-mono tabular-nums truncate ${llmStatusError ? 'text-rose-300' : 'text-slate-400'}`}>
                 {llmChainExpanded
-                  ? `Ordered failover across configured free-tier providers${llmStatus?.runtime ? ` · ${llmStatus.runtime}` : ''}`
+                  ? `${llmStatus?.runtime || 'Server runtime'}${llmStatus?.host ? ` (${llmStatus.host})` : ''}${
+                      llmStatus?.detectedEnvVars && llmStatus.detectedEnvVars.length > 0
+                        ? ` · Env: ${llmStatus.detectedEnvVars.join(', ')}`
+                        : ''
+                    }`
                   : llmCompactSummary}
               </p>
             </div>

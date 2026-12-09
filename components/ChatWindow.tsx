@@ -450,7 +450,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       console.error('Coaching stream error:', err);
       const msg = err?.message || '';
       const errStatus = err?.status;
-      if (errStatus === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(msg)) {
+      const isExternalProviderError = /Groq|Cerebras|Mistral|OpenRouter|GitHub Models/i.test(msg);
+      if (isExternalProviderError) {
+        targetTextRef.current = `### Provider Request Failed\n${msg}\n\nCheck **Profile → System Status** or switch the chat model selector above to **Auto (Fallback Chain)** or another configured model.`;
+      } else if (errStatus === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit|Too many coaching requests/i.test(msg)) {
         targetTextRef.current = 'waTTson is handling a lot of coaching requests right now—please wait a few seconds and ask again.';
       } else if (
         errStatus === 401 ||

@@ -97,7 +97,8 @@ app.get('/api/llm/status', (req, res) => {
   }
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
-  return res.json(getLlmStatusSnapshot(process.env, 'Node / Cloud Run'));
+  const reqHost = typeof req.headers.host === 'string' ? req.headers.host.split(':')[0] : undefined;
+  return res.json(getLlmStatusSnapshot(process.env, 'Node / Cloud Run', reqHost));
 });
 
 // Server-side multi-provider LLM endpoint (Google Gemini primary + external free-tier fallbacks)

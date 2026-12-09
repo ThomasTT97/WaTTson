@@ -4457,7 +4457,16 @@ const App: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="px-3.5 py-2 border-t border-white/[0.06] bg-white/[0.015]">
+                    <div className="px-3.5 py-2 border-t border-white/[0.06] bg-white/[0.015] space-y-1">
+                      {llmStatus?.runtime && (
+                        <p className="text-[10px] font-mono text-slate-500 truncate">
+                          {llmStatus.runtime}
+                          {llmStatus.host ? ` · ${llmStatus.host}` : ''}
+                          {llmStatus.detectedEnvVars && llmStatus.detectedEnvVars.length > 0
+                            ? ` · Keys: ${llmStatus.detectedEnvVars.join(', ')}`
+                            : ''}
+                        </p>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -4465,7 +4474,7 @@ const App: React.FC = () => {
                           setActiveTab('settings');
                           setSettingsView('system_status');
                         }}
-                        className="w-full min-h-[36px] text-[11px] font-medium text-slate-400 hover:text-white flex items-center justify-between transition-colors cursor-pointer"
+                        className="w-full min-h-[34px] text-[11px] font-medium text-slate-400 hover:text-white flex items-center justify-between transition-colors cursor-pointer"
                       >
                         <span>View full chain in System Status</span>
                         <ChevronRight size={13} />
