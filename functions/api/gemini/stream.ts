@@ -1,15 +1,10 @@
-import { GoogleGenAI } from '@google/genai';
 import {
-  ALLOWED_GEMINI_MODELS,
-  buildSafeModelConfig,
   checkSlidingRateLimit,
-  clearModelCooldown,
   getClientIp,
-  getOrderedModels,
-  markModelRateLimited,
   validateOrigin,
   validateWattsonClient
 } from '../../../lib/cfProxyHelpers';
+import { executeLlmStream } from '../../../lib/llmFallback';
 
 interface PagesContext {
   request: Request;
@@ -64,96 +59,23 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       );
     }
 
-    const apiKey = (context.env.GEMINI_API_KEY || context.env.API_KEY || '').trim();
-    if (!apiKey) {
-      return new Response(
-        JSON.stringify({
-          error: 'Server configuration error: GEMINI_API_KEY is not set in Cloudflare Pages environment variables.'
-        }),
-        { status: 500, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build'
-        }
-      }
-    });
-
-    const models = getOrderedModels(options?.preferFlashLite);
-
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       async start(controller) {
-        let streamStarted = false;
-        let lastError: any = null;
-        let authErrorMessage: string | null = null;
-
-        for (const model of models) {
-          if (!(ALLOWED_GEMINI_MODELS as readonly string[]).includes(model)) continue;
-          try {
-            const safeConfig = buildSafeModelConfig(model, params, options);
-
-            const responseStream = await ai.models.generateContentStream({
-              ...(params || {}),
-              model,
-              config: safeConfig
-            });
-
-            let modelEmittedText = false;
-            for await (const chunk of responseStream) {
-              const text = chunk.text;
-              if (text && text.length > 0) {
-                streamStarted = true;
-                modelEmittedText = true;
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text })}\n\n`));
-              }
+        try {
+          await executeLlmStream(params, options, context.env, {
+            onText: (text) => {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text })}\n\n`));
+            },
+            onMeta: (meta) => {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ meta })}\n\n`));
             }
-
-            if (!modelEmittedText) {
-              throw new Error(`Model ${model} completed without emitting text.`);
-            }
-
-            clearModelCooldown(model);
-            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-            controller.close();
-            return;
-          } catch (err: any) {
-            lastError = err;
-            const raw = err?.message || '';
-            if (
-              err?.status === 401 ||
-              raw.includes('API key not valid') ||
-              raw.includes('API_KEY_INVALID') ||
-              raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
-              raw.includes('UNAUTHENTICATED')
-            ) {
-              authErrorMessage = 'The Gemini API key is invalid or unsupported. Please select or verify a valid Gemini API key in Settings > Secrets.';
-              break;
-            }
-            if (err?.status === 403 || raw.includes('PERMISSION_DENIED')) {
-              authErrorMessage = 'Gemini API permission denied. Please verify your API key in Settings > Secrets.';
-              break;
-            }
-            if (err?.status === 429 || err?.code === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
-              markModelRateLimited(model);
-            }
-            if (streamStarted) {
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: err?.message || 'Stream interrupted.' })}\n\n`));
-              controller.close();
-              return;
-            }
-          }
-        }
-
-        if (!streamStarted) {
-          const finalMsg = authErrorMessage || lastError?.message || 'All Gemini models failed.';
-          const finalStatus = authErrorMessage
-            ? 403
-            : (lastError?.status === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(finalMsg) ? 429 : (lastError?.status || 500));
+          });
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        } catch (err: any) {
+          const finalMsg = err?.message || 'All configured LLM providers failed.';
+          const finalStatus = typeof err?.status === 'number' ? err.status : 500;
           controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: finalMsg, status: finalStatus })}\n\n`));
           controller.close();
         }

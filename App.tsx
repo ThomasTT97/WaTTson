@@ -17,8 +17,8 @@ import {
   PlannedWorkout,
   formatDuration
 } from './types';
-import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout } from './services/intervalsService';
-import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches, PlanGenerationProgress } from './services/geminiService';
+import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout, getIntervalsApiTelemetry, subscribeIntervalsTelemetry, IntervalsApiTelemetry } from './services/intervalsService';
+import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches, PlanGenerationProgress, fetchLlmSystemStatus, getClientLlmTelemetry, subscribeLlmTelemetry, LlmStatusSnapshot, ClientLlmTelemetry } from './services/geminiService';
 import { buildAthleteCacheKey, loadCachedAthleteHistory, saveCachedAthleteHistory, clearCachedAthleteHistory } from './services/cacheDb';
 import { 
   PlanDirective, 
@@ -57,6 +57,7 @@ import { RiderPowerCurve } from './components/RiderPowerCurve';
 import { AerobicEfficiencyDecouplingChart } from './components/AerobicEfficiencyDecouplingChart';
 import { CoachingModal } from './components/CoachingModal';
 import { MethodologyInfo } from './components/MethodologyInfo';
+import { SystemStatusPanel } from './components/SystemStatusPanel';
 import { LibraryWorkout } from './services/workoutLibrary';
 import { generateDataDrivenRestRationale } from './services/restRationaleService';
 import { StepLabel, getStepPhaseLabel, GroupedWorkoutStepsList, scaleLabelWatts, isEnduranceWorkout, VisualProfileChart, calculateWorkoutAverageWatts } from './components/StepLabel';
@@ -111,7 +112,9 @@ import {
   CalendarPlus,
   Dumbbell,
   Footprints,
-  Waves
+  Waves,
+  Server,
+  Cpu
 } from 'lucide-react';
 
 const CyclistIcon = ({ size = 24, className = "" }: { size?: number, className?: string }) => (
@@ -555,7 +558,103 @@ const App: React.FC = () => {
   const [showAdditionalStats, setShowAdditionalStats] = useState(false);
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library' | 'versions'>('main');
+  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library' | 'versions' | 'system_status'>('main');
+  const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
+  const [llmStatusLoading, setLlmStatusLoading] = useState(false);
+  const [llmStatusError, setLlmStatusError] = useState<string | null>(null);
+  const [clientLlmTelemetry, setClientLlmTelemetry] = useState<ClientLlmTelemetry>(() => getClientLlmTelemetry());
+  const [intervalsTelemetry, setIntervalsTelemetry] = useState<IntervalsApiTelemetry>(() => getIntervalsApiTelemetry());
+  const [preferredChatModel, setPreferredChatModel] = useState<string>(() => {
+    try {
+      return localStorage.getItem('wattson_chat_preferred_model') || 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [showChatModelMenu, setShowChatModelMenu] = useState(false);
+  const chatModelMenuRef = useRef<HTMLDivElement>(null);
+
+  const refreshLlmStatus = useCallback(async () => {
+    setLlmStatusLoading(true);
+    setLlmStatusError(null);
+    try {
+      const snapshot = await fetchLlmSystemStatus();
+      setLlmStatus(snapshot);
+    } catch (err: any) {
+      setLlmStatusError(err?.message || 'Unable to load LLM status');
+    } finally {
+      setLlmStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubLlm = subscribeLlmTelemetry(() => {
+      setClientLlmTelemetry(getClientLlmTelemetry());
+    });
+    const unsubIntervals = subscribeIntervalsTelemetry(() => {
+      setIntervalsTelemetry(getIntervalsApiTelemetry());
+    });
+    return () => {
+      unsubLlm();
+      unsubIntervals();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'settings' || activeTab === 'chat') {
+      refreshLlmStatus();
+    }
+    if (activeTab !== 'chat') {
+      setShowChatModelMenu(false);
+    }
+  }, [activeTab, settingsView, refreshLlmStatus]);
+
+  const configuredChatModels = useMemo(
+    () => (llmStatus?.models || []).filter(m => m.configured),
+    [llmStatus]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('wattson_chat_preferred_model', preferredChatModel);
+    } catch {}
+  }, [preferredChatModel]);
+
+  useEffect(() => {
+    if (
+      llmStatus &&
+      preferredChatModel !== 'auto' &&
+      !llmStatus.models.some(m => m.configured && m.id === preferredChatModel)
+    ) {
+      setPreferredChatModel('auto');
+    }
+  }, [llmStatus, preferredChatModel]);
+
+  useEffect(() => {
+    if (!showChatModelMenu) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (chatModelMenuRef.current && !chatModelMenuRef.current.contains(event.target as Node)) {
+        setShowChatModelMenu(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowChatModelMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [showChatModelMenu]);
+
+  const selectedChatModelObj = useMemo(
+    () => configuredChatModels.find(m => m.id === preferredChatModel) || null,
+    [configuredChatModels, preferredChatModel]
+  );
+
   const [riderProfileTab, setRiderProfileTab] = useState<'dna' | 'power' | 'aerobic'>('dna');
   const [userProfile, setUserProfile] = useState<UserProfileAnalysis | null>(null);
   const [isLoadingProfile, setIsLoadingProfile] = useState(false);
@@ -4199,19 +4298,19 @@ const App: React.FC = () => {
       <div className="flex-1 min-w-0 min-h-0 flex flex-col relative overflow-hidden">
 
       {/* Global Top Bar (Compact Brand on Mobile, Contextual Header on Tablet/Desktop) */}
-      <header className="flex-none flex items-center justify-between pt-[calc(env(safe-area-inset-top)+14px)] md:pt-0 pb-3 md:pb-0 md:h-16 px-5 md:px-6 lg:px-8 bg-transparent border-b border-white/[0.05] z-30">
+      <header className="relative flex-none flex items-center justify-between gap-2 pt-[calc(env(safe-area-inset-top)+14px)] md:pt-0 pb-3 md:pb-0 md:h-16 px-4 sm:px-5 md:px-6 lg:px-8 bg-transparent border-b border-white/[0.05] z-30">
         {/* Mobile Brand Zone */}
-        <div className="flex md:hidden items-center gap-3">
+        <div className="flex md:hidden items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-white/[0.03] border border-white/[0.08] flex flex-shrink-0 items-center justify-center relative overflow-hidden">
              {isSyncing && <div className="absolute inset-0 bg-emerald-500/20 animate-pulse" />}
              {activeTab === 'chat' ? <Bot size={20} className="text-emerald-400" /> : <CyclistIcon size={21} className="text-emerald-400" />}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <h2 className="text-lg font-bold text-white tracking-tight leading-none whitespace-nowrap">
               wa<span className="text-emerald-400">TT</span>son
             </h2>
             {isSyncing && (
-              <RotateCcw size={12} className="animate-spin text-emerald-400" />
+              <RotateCcw size={12} className="animate-spin text-emerald-400 shrink-0" />
             )}
           </div>
         </div>
@@ -4225,40 +4324,199 @@ const App: React.FC = () => {
         
         <div className="flex justify-end gap-2 items-center shrink-0">
           {activeTab === 'chat' && (
-            <button 
-              onClick={() => { 
-                if (confirmClear) {
-                  const uid = currentUser?.uid;
-                  const key = getChatStorageKey(uid);
-                  const clearedKey = getChatClearedKey(uid);
+            <>
+              {/* Configured LLM Switcher */}
+              <div ref={chatModelMenuRef} className="sm:relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!showChatModelMenu && !llmStatus) {
+                      refreshLlmStatus();
+                    }
+                    setShowChatModelMenu(prev => !prev);
+                  }}
+                  aria-haspopup="listbox"
+                  aria-expanded={showChatModelMenu}
+                  title="Switch configured LLM for chat"
+                  className="min-h-[40px] max-w-[136px] sm:max-w-[230px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[11px] font-semibold text-slate-200 flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Cpu
+                    size={13}
+                    className={preferredChatModel === 'auto' ? 'text-emerald-400 shrink-0' : 'text-sky-400 shrink-0'}
+                  />
+                  <span className="truncate">
+                    {selectedChatModelObj ? selectedChatModelObj.displayName : 'Auto'}
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    className={`text-slate-400 shrink-0 transition-transform duration-150 ${showChatModelMenu ? 'rotate-180 text-white' : ''}`}
+                  />
+                </button>
 
-                  setMessages([]);
-                  safeSetItem(key, '[]');
-                  safeSetItem(clearedKey, Date.now().toString());
+                {showChatModelMenu && (
+                  <div
+                    role="listbox"
+                    aria-label="Select configured LLM"
+                    className="absolute left-3 right-3 top-full mt-1.5 sm:left-auto sm:right-0 sm:mt-2 sm:w-80 rounded-2xl bg-[#0c1018] border border-white/[0.12] shadow-[0_16px_48px_rgba(0,0,0,0.65)] z-50 overflow-hidden"
+                  >
+                    <div className="px-3.5 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-white tracking-tight">
+                        Configured Chat LLMs
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => refreshLlmStatus()}
+                        disabled={llmStatusLoading}
+                        aria-label="Refresh configured models"
+                        className="w-8 h-8 rounded-lg hover:bg-white/[0.06] text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw size={12} className={llmStatusLoading ? 'animate-spin text-sky-400' : ''} />
+                      </button>
+                    </div>
 
-                  if (!uid) {
-                    safeSetItem('wattson_chat_history', '[]');
+                    <div className="max-h-[300px] overflow-y-auto divide-y divide-white/[0.05]">
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={preferredChatModel === 'auto'}
+                        onClick={() => {
+                          setPreferredChatModel('auto');
+                          setShowChatModelMenu(false);
+                        }}
+                        className={`w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                          preferredChatModel === 'auto'
+                            ? 'bg-emerald-500/[0.08]'
+                            : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">
+                            Auto (Fallback Chain)
+                          </p>
+                          <p className="text-[10.5px] text-slate-400 font-mono tabular-nums truncate mt-0.5">
+                            {configuredChatModels.length > 0
+                              ? `${configuredChatModels.length} configured · priority failover`
+                              : 'Automatic provider routing'}
+                          </p>
+                        </div>
+                        {preferredChatModel === 'auto' && (
+                          <Check size={14} className="text-emerald-400 shrink-0" />
+                        )}
+                      </button>
+
+                      {configuredChatModels.map((item) => {
+                        const isSelected = preferredChatModel === item.id;
+                        const statusNote =
+                          item.status === 'cooldown'
+                            ? `Cooldown ${item.cooldownRemainingSec}s`
+                            : item.isCurrentlyActive
+                              ? 'Last used'
+                              : 'Ready';
+
+                        return (
+                          <button
+                            key={`${item.provider}-${item.id}`}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onClick={() => {
+                              setPreferredChatModel(item.id);
+                              setShowChatModelMenu(false);
+                            }}
+                            className={`w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-sky-500/[0.08]'
+                                : 'hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-white truncate">
+                                {item.displayName}
+                              </p>
+                              <p className="text-[10.5px] text-slate-400 font-mono tabular-nums truncate mt-0.5">
+                                {item.providerLabel} · {statusNote}
+                              </p>
+                            </div>
+                            {isSelected && (
+                              <Check size={14} className="text-sky-400 shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+
+                      {!llmStatus && llmStatusLoading && (
+                        <div className="px-3.5 py-4 text-center text-[11px] text-slate-400">
+                          Checking configured models...
+                        </div>
+                      )}
+
+                      {llmStatus && configuredChatModels.length === 0 && (
+                        <div className="px-3.5 py-4 text-center text-[11px] text-slate-400">
+                          No LLM API keys detected on this server.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="px-3.5 py-2 border-t border-white/[0.06] bg-white/[0.015]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowChatModelMenu(false);
+                          setActiveTab('settings');
+                          setSettingsView('system_status');
+                        }}
+                        className="w-full min-h-[36px] text-[11px] font-medium text-slate-400 hover:text-white flex items-center justify-between transition-colors cursor-pointer"
+                      >
+                        <span>View full chain in System Status</span>
+                        <ChevronRight size={13} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button 
+                onClick={() => { 
+                  if (confirmClear) {
+                    const uid = currentUser?.uid;
+                    const key = getChatStorageKey(uid);
+                    const clearedKey = getChatClearedKey(uid);
+
+                    setMessages([]);
+                    safeSetItem(key, '[]');
+                    safeSetItem(clearedKey, Date.now().toString());
+
+                    if (!uid) {
+                      safeSetItem('wattson_chat_history', '[]');
+                    }
+
+                    if (currentUser) {
+                      syncToCloud({ chatHistoryJson: '[]' });
+                      saveUserCloudProfile(currentUser.uid, { chatHistoryJson: '[]' }).catch(console.error);
+                    }
+                    setConfirmClear(false);
+                  } else {
+                    setConfirmClear(true);
+                    setTimeout(() => setConfirmClear(false), 3000);
                   }
-
-                  if (currentUser) {
-                    syncToCloud({ chatHistoryJson: '[]' });
-                    saveUserCloudProfile(currentUser.uid, { chatHistoryJson: '[]' }).catch(console.error);
-                  }
-                  setConfirmClear(false);
-                } else {
-                  setConfirmClear(true);
-                  setTimeout(() => setConfirmClear(false), 3000);
-                }
-              }}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-[11px] font-semibold uppercase tracking-wider transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
-                confirmClear 
-                ? 'bg-rose-500/20 border-rose-500/40 text-rose-300' 
-                : 'bg-white/[0.02] border-white/[0.08] text-slate-400 hover:text-rose-300 hover:border-rose-500/30'
-              }`}
-              title="Clear chat conversation"
-            >
-              {confirmClear ? 'Confirm Clear' : 'Clear'}
-            </button>
+                }}
+                className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border text-[11px] font-semibold uppercase tracking-wider transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+                  confirmClear 
+                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-300' 
+                  : 'bg-white/[0.02] border-white/[0.08] text-slate-400 hover:text-rose-300 hover:border-rose-500/30'
+                }`}
+                title="Clear chat conversation"
+              >
+                {confirmClear ? (
+                  <>
+                    <span className="sm:hidden">Confirm</span>
+                    <span className="hidden sm:inline">Confirm Clear</span>
+                  </>
+                ) : (
+                  'Clear'
+                )}
+              </button>
+            </>
           )}
 
           {activeTab !== 'chat' && (
@@ -4923,6 +5181,7 @@ const App: React.FC = () => {
             getChatClearedKey={getChatClearedKey}
             isActive={activeTab === 'chat'}
             isKeyboardOpen={isKeyboardOpen}
+            preferredModel={preferredChatModel}
           />
         </div>
 
@@ -5119,23 +5378,61 @@ const App: React.FC = () => {
                 </div>
               </div>
 
-              {/* Connection & Footer Card */}
-              <div className="mt-1 p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
-                  <div>
-                    <p className="text-xs font-bold text-white leading-tight">Intervals.icu Connected</p>
-                    <p className="text-[10px] text-slate-500 font-mono">Real-time telemetry link</p>
-                  </div>
-                </div>
-                <button 
-                  onClick={handleLogout}
-                  className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
-                  title="Disconnect Intervals.icu account"
+              {/* Connection & System Status Card */}
+              <div className="mt-1 rounded-2xl bg-white/[0.02] border border-white/[0.07] overflow-hidden divide-y divide-white/[0.05] shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setSettingsView("system_status")}
+                  className={`w-full p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                    effectiveDesktopSettingsView === 'system_status'
+                      ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                      : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                  }`}
                 >
-                  <LogOut size={12} />
-                  <span>Disconnect</span>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400 shrink-0">
+                      <Server size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white tracking-tight">System Status</p>
+                      <p className="text-[10.5px] text-slate-400 font-mono tabular-nums truncate">
+                        {llmStatus
+                          ? `${llmStatus.readyModels}/${llmStatus.totalModels} LLM models · ${clientLlmTelemetry.lastUsed?.model || llmStatus.lastUsed?.model || 'Standby'}`
+                          : 'Intervals.icu & LLM API overview'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 ml-3">
+                    <span className="text-[10px] font-semibold text-slate-300 whitespace-nowrap">Overview</span>
+                    <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                  </div>
                 </button>
+
+                <div className="p-3.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white leading-tight truncate">
+                        {creds?.apiKey === 'demo' ? 'Demo Telemetry Active' : 'Intervals.icu Connected'}
+                      </p>
+                      <p className="text-[10px] text-slate-500 font-mono truncate">
+                        {intervalsTelemetry.lastTransport === 'proxy'
+                          ? 'Proxy telemetry link'
+                          : creds?.apiKey === 'demo'
+                            ? 'Local sample dataset'
+                            : 'Real-time telemetry link'}
+                      </p>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={handleLogout}
+                    className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-400 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+                    title="Disconnect Intervals.icu account"
+                  >
+                    <LogOut size={12} />
+                    <span>Disconnect</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between px-2 pt-0.5 text-[10px] text-slate-500 font-mono">
@@ -5161,6 +5458,7 @@ const App: React.FC = () => {
                      settingsView === "goal" ? "Goal & Ambition" : 
                      settingsView === "training_method" ? "Training Setup" : 
                      settingsView === "workout_library" ? "Workout Library" :
+                     settingsView === "system_status" ? "System Status" :
                      settingsView === "versions" ? "App Versions" : ""}
                   </h2>
                 </div>
@@ -5175,6 +5473,7 @@ const App: React.FC = () => {
                      effectiveDesktopSettingsView === "goal" ? "Goal & Ambition" : 
                      effectiveDesktopSettingsView === "training_method" ? "Training Setup" : 
                      effectiveDesktopSettingsView === "workout_library" ? "Workout Library" :
+                     effectiveDesktopSettingsView === "system_status" ? "System Status" :
                      "App Versions"}
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -5183,6 +5482,7 @@ const App: React.FC = () => {
                      effectiveDesktopSettingsView === "goal" ? "Set your primary event or performance focus." : 
                      effectiveDesktopSettingsView === "training_method" ? "Choose your primary sport, cross-training disciplines, and distribution model." : 
                      effectiveDesktopSettingsView === "workout_library" ? "Browse structured sessions to apply today or schedule on Intervals.icu." :
+                     effectiveDesktopSettingsView === "system_status" ? "Intervals.icu API telemetry, LLM fallback availability, and active model insights." :
                      "Release history and recent improvements."}
                   </p>
                 </div>
@@ -5618,6 +5918,30 @@ const App: React.FC = () => {
                       })}
                     </div>
                   </div>
+                )}
+
+                {settingsView === "system_status" && (
+                  <SystemStatusPanel
+                    creds={creds}
+                    activities={activities}
+                    wellnessData={wellnessData}
+                    powerCurves={powerCurves}
+                    intervalsPlannedWorkouts={intervalsPlannedWorkouts}
+                    hasCalendarAccess={hasIntervalsCalendarAccess()}
+                    stravaRestrictedCount={stravaRestrictedCount}
+                    isSyncingIntervals={isSyncing}
+                    syncError={syncError}
+                    onResyncIntervals={() => { if (creds) loadData(creds, false, false); }}
+                    intervalsTelemetry={intervalsTelemetry}
+                    llmStatus={llmStatus}
+                    llmStatusLoading={llmStatusLoading}
+                    llmStatusError={llmStatusError}
+                    onRefreshLlmStatus={refreshLlmStatus}
+                    clientLlmTelemetry={clientLlmTelemetry}
+                    isCloudSignedIn={Boolean(currentUser)}
+                    cloudSyncStatus={cloudSyncStatus}
+                    lastSyncedAt={lastSyncedAt}
+                  />
                 )}
               </div>
             </div>

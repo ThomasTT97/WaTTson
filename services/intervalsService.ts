@@ -15,6 +15,52 @@ const toLocalDateString = (date: Date) => {
 const INTERVALS_BASE_DIRECT = 'https://intervals.icu';
 const INTERVALS_BASE_PROXY = '/api/intervals-proxy';
 
+export interface IntervalsApiTelemetry {
+  lastTransport: 'direct' | 'proxy' | 'demo' | null;
+  lastStatus: number | null;
+  lastLatencyMs: number | null;
+  lastEndpoint: string | null;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  requestCount: number;
+  proxyFallbackCount: number;
+  rateLimitHits: number;
+}
+
+const intervalsTelemetry: IntervalsApiTelemetry = {
+  lastTransport: null,
+  lastStatus: null,
+  lastLatencyMs: null,
+  lastEndpoint: null,
+  lastCheckedAt: null,
+  lastError: null,
+  requestCount: 0,
+  proxyFallbackCount: 0,
+  rateLimitHits: 0
+};
+
+const intervalsTelemetryListeners = new Set<() => void>();
+
+const notifyIntervalsTelemetry = () => {
+  intervalsTelemetryListeners.forEach(fn => {
+    try { fn(); } catch {}
+  });
+};
+
+export const getIntervalsApiTelemetry = (): IntervalsApiTelemetry => ({ ...intervalsTelemetry });
+
+export const subscribeIntervalsTelemetry = (listener: () => void): (() => void) => {
+  intervalsTelemetryListeners.add(listener);
+  return () => {
+    intervalsTelemetryListeners.delete(listener);
+  };
+};
+
+const sanitizeEndpointLabel = (path: string): string => {
+  const clean = path.split('?')[0] || path;
+  return clean.replace(/\/athlete\/[^/]+/, '/athlete/{id}');
+};
+
 /**
  * Robust fetch wrapper for Intervals.icu that handles:
  * - Automatic retry with exponential backoff on 429 rate limits
@@ -33,13 +79,27 @@ export const intervalsFetch = async (
 
   const directUrl = `${INTERVALS_BASE_DIRECT}${path}`;
   const proxyUrl = `${INTERVALS_BASE_PROXY}${path}`;
+  const endpointLabel = sanitizeEndpointLabel(path);
 
   let attempt = 0;
   let lastError: any = null;
 
   while (attempt <= retries) {
+    const startedAt = Date.now();
     try {
+      intervalsTelemetry.requestCount += 1;
       const res = await fetch(directUrl, options);
+      intervalsTelemetry.lastTransport = 'direct';
+      intervalsTelemetry.lastStatus = res.status;
+      intervalsTelemetry.lastLatencyMs = Math.max(1, Date.now() - startedAt);
+      intervalsTelemetry.lastEndpoint = endpointLabel;
+      intervalsTelemetry.lastCheckedAt = Date.now();
+      intervalsTelemetry.lastError = res.ok ? null : `HTTP ${res.status}`;
+      if (res.status === 429) {
+        intervalsTelemetry.rateLimitHits += 1;
+      }
+      notifyIntervalsTelemetry();
+
       if (res.status === 429 && attempt < retries) {
         const delay = (attempt + 1) * 1500;
         console.warn(`[Intervals.icu] Rate limit (429) hit. Backing off ${delay}ms...`);
@@ -53,7 +113,20 @@ export const intervalsFetch = async (
       // If direct request failed with TypeError (e.g. CORS block, browser ad-blocker, or network drop)
       if (typeof window !== 'undefined') {
         try {
+          const proxyStartedAt = Date.now();
           const proxyRes = await fetch(proxyUrl, options);
+          intervalsTelemetry.proxyFallbackCount += 1;
+          intervalsTelemetry.lastTransport = 'proxy';
+          intervalsTelemetry.lastStatus = proxyRes.status;
+          intervalsTelemetry.lastLatencyMs = Math.max(1, Date.now() - proxyStartedAt);
+          intervalsTelemetry.lastEndpoint = endpointLabel;
+          intervalsTelemetry.lastCheckedAt = Date.now();
+          intervalsTelemetry.lastError = proxyRes.ok ? null : `HTTP ${proxyRes.status}`;
+          if (proxyRes.status === 429) {
+            intervalsTelemetry.rateLimitHits += 1;
+          }
+          notifyIntervalsTelemetry();
+
           if (proxyRes.ok || proxyRes.status === 401 || proxyRes.status === 404 || proxyRes.status === 422) {
             return proxyRes;
           }
@@ -61,6 +134,11 @@ export const intervalsFetch = async (
           // proxy fallback also failed
         }
       }
+
+      intervalsTelemetry.lastEndpoint = endpointLabel;
+      intervalsTelemetry.lastCheckedAt = Date.now();
+      intervalsTelemetry.lastError = err?.message || 'Connection failed';
+      notifyIntervalsTelemetry();
 
       if (attempt < retries) {
         const delay = (attempt + 1) * 1000;
@@ -156,6 +234,13 @@ export const fetchActivities = async (
   const { apiKey, athleteId } = creds;
   
   if (apiKey === 'demo') {
+    intervalsTelemetry.lastTransport = 'demo';
+    intervalsTelemetry.lastStatus = 200;
+    intervalsTelemetry.lastLatencyMs = 1;
+    intervalsTelemetry.lastEndpoint = 'local-demo-dataset';
+    intervalsTelemetry.lastCheckedAt = Date.now();
+    intervalsTelemetry.lastError = null;
+    notifyIntervalsTelemetry();
     options?.onSyncMetadata?.({ stravaRestrictedCount: 0 });
     return getMockActivities();
   }

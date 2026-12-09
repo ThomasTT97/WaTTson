@@ -64,6 +64,7 @@ interface ChatWindowProps {
   isKeyboardOpen?: boolean;
   trainingMode?: TrainingMode;
   supplementaryDisciplines?: SupplementaryDiscipline[];
+  preferredModel?: string;
 }
 
 const getQuickTopics = (trainingMode?: TrainingMode) => [
@@ -123,7 +124,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     isActive = false,
     isKeyboardOpen = false,
     trainingMode = 'cycling',
-    supplementaryDisciplines = []
+    supplementaryDisciplines = [],
+    preferredModel = 'auto'
   } = props;
 
   const QUICK_TOPICS = useMemo(() => getQuickTopics(trainingMode), [trainingMode]);
@@ -426,7 +428,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           planContext,
           ftp: ftp || 250,
           trainingMode,
-          supplementaryDisciplines
+          supplementaryDisciplines,
+          preferredModel
         },
         (chunk) => {
           accumulatedRaw += chunk;

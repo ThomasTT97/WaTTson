@@ -21,6 +21,133 @@ export interface GenerateContentResponse {
   [key: string]: any;
 }
 
+export interface LlmModelStatusItem {
+  priority: number;
+  id: string;
+  provider: string;
+  providerLabel: string;
+  displayName: string;
+  envVar: string;
+  configured: boolean;
+  tierLabel: string;
+  status: 'ready' | 'cooldown' | 'unconfigured';
+  cooldownRemainingSec: number;
+  successCount: number;
+  errorCount: number;
+  lastUsedAt: number | null;
+  lastLatencyMs: number | null;
+  lastError: string | null;
+  isCurrentlyActive: boolean;
+}
+
+export interface LlmStatusSnapshot {
+  checkedAt: number;
+  totalModels: number;
+  configuredModels: number;
+  readyModels: number;
+  configuredProviders: string[];
+  lastUsed: {
+    provider: string;
+    providerLabel: string;
+    model: string;
+    displayName: string;
+    timestamp: number;
+    latencyMs: number | null;
+    fallbackUsed: boolean;
+  } | null;
+  models: LlmModelStatusItem[];
+}
+
+export interface LlmCallLogEntry {
+  id: string;
+  task: string;
+  provider: string;
+  providerLabel: string;
+  model: string;
+  displayName: string;
+  latencyMs: number;
+  fallbackUsed: boolean;
+  attemptCount: number;
+  timestamp: number;
+  status: 'ok' | 'error';
+  errorMessage?: string;
+}
+
+export interface ClientLlmTelemetry {
+  lastUsed: LlmCallLogEntry | null;
+  recentCalls: LlmCallLogEntry[];
+}
+
+const LLM_TELEMETRY_STORAGE_KEY = 'wattson_llm_telemetry_v1';
+const llmTelemetryListeners = new Set<() => void>();
+
+const loadClientLlmTelemetry = (): ClientLlmTelemetry => {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return { lastUsed: null, recentCalls: [] };
+  }
+  try {
+    const raw = localStorage.getItem(LLM_TELEMETRY_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.recentCalls)) {
+        return {
+          lastUsed: parsed.lastUsed || parsed.recentCalls[0] || null,
+          recentCalls: parsed.recentCalls.slice(0, 15)
+        };
+      }
+    }
+  } catch {}
+  return { lastUsed: null, recentCalls: [] };
+};
+
+let clientLlmTelemetry: ClientLlmTelemetry = loadClientLlmTelemetry();
+
+const recordLlmCallTelemetry = (entry: Omit<LlmCallLogEntry, 'id'>) => {
+  const fullEntry: LlmCallLogEntry = {
+    ...entry,
+    id: `llm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  };
+  const nextRecent = [fullEntry, ...clientLlmTelemetry.recentCalls].slice(0, 15);
+  clientLlmTelemetry = {
+    lastUsed: entry.status === 'ok' ? fullEntry : clientLlmTelemetry.lastUsed,
+    recentCalls: nextRecent
+  };
+  try {
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+      localStorage.setItem(LLM_TELEMETRY_STORAGE_KEY, JSON.stringify(clientLlmTelemetry));
+    }
+  } catch {}
+  llmTelemetryListeners.forEach(fn => {
+    try { fn(); } catch {}
+  });
+};
+
+export const getClientLlmTelemetry = (): ClientLlmTelemetry => ({
+  lastUsed: clientLlmTelemetry.lastUsed,
+  recentCalls: [...clientLlmTelemetry.recentCalls]
+});
+
+export const subscribeLlmTelemetry = (listener: () => void): (() => void) => {
+  llmTelemetryListeners.add(listener);
+  return () => {
+    llmTelemetryListeners.delete(listener);
+  };
+};
+
+export const fetchLlmSystemStatus = async (): Promise<LlmStatusSnapshot> => {
+  const response = await fetch('/api/llm/status', {
+    method: 'GET',
+    headers: {
+      'x-wattson-client': 'app',
+      'x-wattson-app-id': 'c1b22b2d-9717-465e-bcf5-f44e5221095e'
+    }
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch LLM status (${response.status})`);
+  }
+  return await response.json();
+};
+
 export interface PlanGenerationProgress {
   percent: number;
   stage: string;
@@ -339,7 +466,12 @@ export const sanitizeWorkoutSteps = (steps: any[] | undefined, ftp?: number): an
  * Places gemini-3.1-flash-lite first to avoid high-demand 503 bottlenecks on flash models,
  * with minimal thinking overhead and proper telemetry User-Agent headers.
  */
-const callGemini = async (params: any, options?: { preferFlashLite?: boolean; thinkingLevel?: ThinkingLevel }): Promise<GenerateContentResponse> => {
+const callGemini = async (
+  params: any,
+  options?: { preferFlashLite?: boolean; thinkingLevel?: ThinkingLevel; task?: string; preferredModel?: string }
+): Promise<GenerateContentResponse> => {
+  const taskLabel = options?.task || 'Coaching Request';
+  const startedAt = Date.now();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-wattson-client': 'app',
@@ -387,12 +519,40 @@ const callGemini = async (params: any, options?: { preferFlashLite?: boolean; th
       errorMsg = 'Gemini API key is invalid or not yet configured. Please select or verify your API key in Settings > Secrets.';
     }
 
+    recordLlmCallTelemetry({
+      task: taskLabel,
+      provider: 'fallback-chain',
+      providerLabel: 'LLM Chain',
+      model: 'unavailable',
+      displayName: 'All configured models',
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      fallbackUsed: false,
+      attemptCount: 1,
+      timestamp: Date.now(),
+      status: 'error',
+      errorMessage: errorMsg
+    });
+
     const err: any = new Error(errorMsg);
     err.status = response.status;
     throw err;
   }
 
   const data = await response.json();
+  if (data?.meta) {
+    recordLlmCallTelemetry({
+      task: taskLabel,
+      provider: data.meta.provider || 'google',
+      providerLabel: data.meta.providerLabel || 'Google Gemini',
+      model: data.meta.model || 'gemini-3.1-flash-lite',
+      displayName: data.meta.displayName || data.meta.model || 'Gemini',
+      latencyMs: data.meta.latencyMs || Math.max(1, Date.now() - startedAt),
+      fallbackUsed: Boolean(data.meta.fallbackUsed),
+      attemptCount: data.meta.attemptCount || 1,
+      timestamp: data.meta.timestamp || Date.now(),
+      status: 'ok'
+    });
+  }
   return {
     text: data.text
   };
@@ -405,12 +565,14 @@ const callGemini = async (params: any, options?: { preferFlashLite?: boolean; th
 const callGeminiStreamCollect = async (
   params: any,
   onAccumulatedText?: (accumulatedText: string) => void,
-  options?: { preferFlashLite?: boolean; thinkingLevel?: ThinkingLevel }
+  options?: { preferFlashLite?: boolean; thinkingLevel?: ThinkingLevel; task?: string }
 ): Promise<GenerateContentResponse> => {
   if (!onAccumulatedText) {
     return callGemini(params, options);
   }
 
+  const taskLabel = options?.task || 'Weekly Plan';
+  const startedAt = Date.now();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-wattson-client': 'app',
@@ -449,6 +611,7 @@ const callGeminiStreamCollect = async (
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
     let accumulatedText = '';
+    let recordedStreamMeta = false;
 
     const processDataLine = (line: string): string | null => {
       const trimmed = line.trim();
@@ -460,6 +623,20 @@ const callGeminiStreamCollect = async (
         if (parsed.text) {
           accumulatedText += parsed.text;
           onAccumulatedText(accumulatedText);
+        } else if (parsed.meta) {
+          recordedStreamMeta = true;
+          recordLlmCallTelemetry({
+            task: taskLabel,
+            provider: parsed.meta.provider || 'google',
+            providerLabel: parsed.meta.providerLabel || 'Google Gemini',
+            model: parsed.meta.model || 'gemini-3.1-flash-lite',
+            displayName: parsed.meta.displayName || parsed.meta.model || 'Gemini',
+            latencyMs: parsed.meta.latencyMs || Math.max(1, Date.now() - startedAt),
+            fallbackUsed: Boolean(parsed.meta.fallbackUsed),
+            attemptCount: parsed.meta.attemptCount || 1,
+            timestamp: parsed.meta.timestamp || Date.now(),
+            status: 'ok'
+          });
         } else if (parsed.error) {
           const sseErr: any = new Error(parsed.error);
           if (parsed.status) sseErr.status = parsed.status;
@@ -482,6 +659,20 @@ const callGeminiStreamCollect = async (
       for (const line of lines) {
         const status = processDataLine(line);
         if (status === '__DONE__' && accumulatedText.trim().length > 0) {
+          if (!recordedStreamMeta) {
+            recordLlmCallTelemetry({
+              task: taskLabel,
+              provider: 'google',
+              providerLabel: 'Google Gemini',
+              model: 'gemini-3.1-flash-lite',
+              displayName: 'Gemini 3.1 Flash Lite',
+              latencyMs: Math.max(1, Date.now() - startedAt),
+              fallbackUsed: false,
+              attemptCount: 1,
+              timestamp: Date.now(),
+              status: 'ok'
+            });
+          }
           return { text: accumulatedText };
         }
       }
@@ -749,7 +940,7 @@ export const getRideFeedback = async (
         required: ['summary', 'goal_contribution', 'one_thing_to_improve']
       }
     }
-  });
+  }, { task: 'Ride Feedback' });
   const result = safeParseJSON(response.text);
   if (result && result.workout_steps) {
     result.workout_steps = sanitizeWorkoutSteps(result.workout_steps, ftp || 250);
@@ -897,7 +1088,7 @@ export const getDailySuggestion = async (
         required: ['readiness_score', 'readiness_analysis', 'reasoning', 'primary', 'alternative']
       }
     }
-  });
+  }, { task: 'Daily Suggestion' });
   const parsed = safeParseJSON(response.text);
   const result = { ...parsed, date: targetStr };
   
@@ -1895,7 +2086,8 @@ export const getWeeklyBriefing = async (
         totalDays: 7,
         currentDayLabel
       });
-    }
+    },
+    { task: 'Weekly Plan' }
   );
 
   emitProgress({
@@ -1940,6 +2132,7 @@ export const sendChatMessage = async (
     ftp?: number;
     trainingMode?: TrainingMode;
     supplementaryDisciplines?: SupplementaryDiscipline[];
+    preferredModel?: string;
   },
   onChunk?: (chunk: string) => void,
   signal?: AbortSignal
@@ -2642,10 +2835,14 @@ POWER MILESTONES & SPIKES:
     } catch {}
 
     try {
+      const preferredModelOpt =
+        context.preferredModel && context.preferredModel !== 'auto'
+          ? { preferredModel: context.preferredModel }
+          : undefined;
       const response = await fetch('/api/gemini/stream', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ params: geminiPayload }),
+        body: JSON.stringify({ params: geminiPayload, options: preferredModelOpt }),
         signal
       });
 
@@ -2687,6 +2884,19 @@ POWER MILESTONES & SPIKES:
             if (parsed.text) {
               accumulatedText += parsed.text;
               onChunk(parsed.text);
+            } else if (parsed.meta) {
+              recordLlmCallTelemetry({
+                task: 'Coach Chat',
+                provider: parsed.meta.provider || 'google',
+                providerLabel: parsed.meta.providerLabel || 'Google Gemini',
+                model: parsed.meta.model || 'gemini-3.1-flash-lite',
+                displayName: parsed.meta.displayName || parsed.meta.model || 'Gemini',
+                latencyMs: parsed.meta.latencyMs || 1,
+                fallbackUsed: Boolean(parsed.meta.fallbackUsed),
+                attemptCount: parsed.meta.attemptCount || 1,
+                timestamp: parsed.meta.timestamp || Date.now(),
+                status: 'ok'
+              });
             } else if (parsed.error) {
               const sseErr: any = new Error(parsed.error);
               if (parsed.status) sseErr.status = parsed.status;
@@ -2708,6 +2918,19 @@ POWER MILESTONES & SPIKES:
             if (parsed.text) {
               accumulatedText += parsed.text;
               onChunk(parsed.text);
+            } else if (parsed.meta) {
+              recordLlmCallTelemetry({
+                task: 'Coach Chat',
+                provider: parsed.meta.provider || 'google',
+                providerLabel: parsed.meta.providerLabel || 'Google Gemini',
+                model: parsed.meta.model || 'gemini-3.1-flash-lite',
+                displayName: parsed.meta.displayName || parsed.meta.model || 'Gemini',
+                latencyMs: parsed.meta.latencyMs || 1,
+                fallbackUsed: Boolean(parsed.meta.fallbackUsed),
+                attemptCount: parsed.meta.attemptCount || 1,
+                timestamp: parsed.meta.timestamp || Date.now(),
+                status: 'ok'
+              });
             } else if (parsed.error) {
               const sseErr: any = new Error(parsed.error);
               if (parsed.status) sseErr.status = parsed.status;
@@ -2750,7 +2973,12 @@ POWER MILESTONES & SPIKES:
   }
 
   // Standard non-streaming generation (or fallback if stream failed)
-  const response = await callGemini(geminiPayload);
+  const response = await callGemini(geminiPayload, {
+    task: 'Coach Chat',
+    ...(context.preferredModel && context.preferredModel !== 'auto'
+      ? { preferredModel: context.preferredModel }
+      : {})
+  });
   const resultText = (response.text && response.text.trim().length > 0)
     ? response.text
     : "I'm sorry, I encountered an issue generating that response. Could you please clarify what you mean?";
@@ -2823,7 +3051,7 @@ export const analyzeUserProfile = async (
         ]
       }
     }
-  });
+  }, { task: 'Rider Profile' });
   
   const result = safeParseJSON(response.text);
   setCache(cacheKey, result);
@@ -2899,7 +3127,7 @@ export const analyzeThreeMonthReview = async (
         required: ['status', 'headline', 'contributing_to_goal', 'good_things_achieved', 'needed_changes', 'intensity_distribution_summary']
       }
     }
-  });
+  }, { task: '90-Day Review' });
 
   const parsed = safeParseJSON(response.text) as ThreeMonthReview;
   parsed.period_stats = {

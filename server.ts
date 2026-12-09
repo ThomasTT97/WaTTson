@@ -2,13 +2,12 @@ import express from 'express';
 import path from 'path';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-
-// Helper to read GEMINI_API_KEY strictly from server-side environment variables
-const getGeminiApiKey = (): string | undefined => {
-  const envVal = process.env.GEMINI_API_KEY || process.env.API_KEY;
-  return envVal ? envVal.trim() : undefined;
-};
+import {
+  executeLlmGenerate,
+  executeLlmStream,
+  getLlmStatusSnapshot,
+  parseGeminiError
+} from './lib/llmFallback';
 
 const app = express();
 app.set('trust proxy', 1); // Trust first proxy (Cloud Run / AI Studio)
@@ -46,16 +45,7 @@ const proxyLimiter = rateLimit({
   message: { error: 'Intervals.icu proxy rate limit exceeded. Please wait a moment.' }
 });
 
-const MODEL_COOLDOWN_MS = 60 * 1000;
-const modelCooldownUntil = new Map<string, number>();
 
-const orderModelsByCooldown = (baseModels: string[]): string[] => {
-  const now = Date.now();
-  return [
-    ...baseModels.filter(m => (modelCooldownUntil.get(m) || 0) <= now),
-    ...baseModels.filter(m => (modelCooldownUntil.get(m) || 0) > now)
-  ];
-};
 
 // Security origin verification helper
 const isAllowedOrigin = (req: express.Request): boolean => {
@@ -90,77 +80,31 @@ const isAllowedOrigin = (req: express.Request): boolean => {
 
 const EXPECTED_APP_ID = 'c1b22b2d-9717-465e-bcf5-f44e5221095e';
 
-// Helper to parse and classify Gemini API errors
-const parseGeminiError = (err: any): { status: number; message: string; isAuthError: boolean } => {
-  let status = typeof err?.status === 'number' ? err.status : (typeof err?.code === 'number' ? err.code : 500);
-  let rawMessage = err?.message || 'Gemini model request failed.';
-  let cleanMessage = rawMessage;
-  let isAuthError = false;
-
-  if (typeof rawMessage === 'string') {
-    try {
-      const parsed = JSON.parse(rawMessage);
-      const apiErr = parsed?.error || parsed;
-      const apiMessage = apiErr?.message || '';
-      const apiStatus = apiErr?.status;
-      const details = Array.isArray(apiErr?.details) ? apiErr.details : [];
-      const reason = details.find((d: any) => d?.reason)?.reason || '';
-
-      if (
-        reason === 'API_KEY_INVALID' ||
-        reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
-        apiStatus === 'UNAUTHENTICATED' ||
-        status === 401 ||
-        apiMessage.includes('API key not valid') ||
-        apiMessage.includes('API_KEY_INVALID')
-      ) {
-        status = status === 401 ? 401 : 400;
-        cleanMessage = 'The Gemini API key is invalid or unsupported. Please select or verify a valid Gemini API key in Settings > Secrets.';
-        isAuthError = true;
-      } else if (apiStatus === 'PERMISSION_DENIED' || status === 403) {
-        status = 403;
-        cleanMessage = 'Gemini API permission denied. Please verify your API key in Settings > Secrets.';
-        isAuthError = true;
-      } else if (apiStatus === 'RESOURCE_EXHAUSTED' || status === 429) {
-        status = 429;
-        cleanMessage = 'Gemini API quota exceeded. Please try again shortly or check your billing tier in Settings > Secrets.';
-      } else if (apiMessage) {
-        cleanMessage = apiMessage;
-      }
-    } catch {
-      if (
-        rawMessage.includes('API key not valid') ||
-        rawMessage.includes('API_KEY_INVALID') ||
-        rawMessage.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
-        rawMessage.includes('UNAUTHENTICATED') ||
-        status === 401
-      ) {
-        status = status === 401 ? 401 : 400;
-        cleanMessage = 'The Gemini API key is invalid or unsupported. Please select or verify a valid Gemini API key in Settings > Secrets.';
-        isAuthError = true;
-      } else if (rawMessage.includes('PERMISSION_DENIED') || status === 403) {
-        status = 403;
-        cleanMessage = 'Gemini API permission denied. Please verify your API key in Settings > Secrets.';
-        isAuthError = true;
-      } else if (rawMessage.includes('RESOURCE_EXHAUSTED') || status === 429) {
-        status = 429;
-        cleanMessage = 'Gemini API quota exceeded. Please try again shortly or check your billing tier in Settings > Secrets.';
-      }
-    }
+// Server-side LLM availability & usage status endpoint
+app.get('/api/llm/status', (req, res) => {
+  const hasOriginOrReferer = Boolean(req.headers.origin || req.headers.referer);
+  const secFetchSite = req.headers['sec-fetch-site'];
+  if (hasOriginOrReferer && !isAllowedOrigin(req)) {
+    return res.status(403).json({ error: 'Access denied: Invalid request origin.' });
   }
+  if (!hasOriginOrReferer && secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return res.status(403).json({ error: 'Access denied: Cross-site request blocked.' });
+  }
+  const clientHeader = req.headers['x-wattson-client'];
+  const appIdHeader = req.headers['x-wattson-app-id'];
+  if (!clientHeader || appIdHeader !== EXPECTED_APP_ID) {
+    return res.status(403).json({ error: 'Direct access forbidden. Requests must originate from the waTTson client.' });
+  }
+  return res.json(getLlmStatusSnapshot(process.env));
+});
 
-  return { status, message: cleanMessage, isAuthError };
-};
-
-// Server-side Gemini API endpoint
+// Server-side multi-provider LLM endpoint (Google Gemini primary + external free-tier fallbacks)
 app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
   try {
-    // 1. Origin and Host verification to block third-party bot scanners
     if (!isAllowedOrigin(req)) {
       return res.status(403).json({ error: 'Access denied: Invalid request origin.' });
     }
 
-    // 2. Client & App verification (blocks unauthorized API scrapers)
     const clientHeader = req.headers['x-wattson-client'];
     const appIdHeader = req.headers['x-wattson-app-id'];
     if (!clientHeader || appIdHeader !== EXPECTED_APP_ID) {
@@ -172,100 +116,22 @@ app.post('/api/gemini/generate', aiLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Invalid request: "params" object is required.' });
     }
 
-    // 3. Guard against oversized payloads (limit to 120kb)
     const payloadStr = JSON.stringify(params);
     if (payloadStr.length > 120000) {
       return res.status(413).json({ error: 'Payload too large. Prompt context exceeds allowable limit.' });
     }
 
-    const apiKey = getGeminiApiKey();
-    if (!apiKey) {
-      return res.status(500).json({ error: 'Server configuration error: GEMINI_API_KEY is not set.' });
-    }
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build'
-        }
-      }
-    });
-
-    // Whitelist only active, free-tier compatible coaching models
-    const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
-    const baseModels = options?.preferFlashLite === false
-      ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
-      : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
-    const models = orderModelsByCooldown(baseModels);
-
-    let lastError: any = null;
-    let lastParsedError: { status: number; message: string; isAuthError: boolean } | null = null;
-
-    for (const model of models) {
-      if (!allowedModels.includes(model)) continue;
-      try {
-        const safeConfig: Record<string, any> = {
-          ...(params?.config || {})
-        };
-        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
-        if (supportsThinkingLevel) {
-          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
-          const thinkingLevel = model === 'gemini-3.1-flash-lite'
-            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
-            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
-          safeConfig.thinkingConfig = { thinkingLevel };
-        } else {
-          delete safeConfig.thinkingConfig;
-        }
-
-        if (model.startsWith('gemini-4')) {
-          delete safeConfig.temperature;
-          delete safeConfig.topP;
-          delete safeConfig.topK;
-          delete safeConfig.candidateCount;
-        }
-
-        const response = await ai.models.generateContent({
-          ...(params || {}),
-          model,
-          config: safeConfig
-        });
-
-        const text = response.text;
-        if (!text || !text.trim()) {
-          throw new Error(`Model ${model} returned an empty response.`);
-        }
-
-        modelCooldownUntil.delete(model);
-        return res.json({ text });
-      } catch (err: any) {
-        lastError = err;
-        lastParsedError = parseGeminiError(err);
-        if (lastParsedError.isAuthError) {
-          console.warn(`[Gemini Server] Authentication failed on model ${model}: ${lastParsedError.message}`);
-          break;
-        }
-        if (lastParsedError.status === 429) {
-          modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
-        }
-        console.warn(`[Gemini Server] Model ${model} failed, attempting next fallback...`, err?.message || err);
-        continue;
-      }
-    }
-
-    const finalStatus = lastParsedError?.status || (typeof lastError?.status === 'number' && lastError.status >= 400 && lastError.status < 600 ? lastError.status : 500);
-    const finalMessage = lastParsedError?.message || lastError?.message || 'All Gemini models failed.';
-    return res.status(finalStatus).json({
-      error: finalMessage
-    });
+    const result = await executeLlmGenerate(params, options, process.env);
+    return res.json({ text: result.text, meta: result.meta });
   } catch (error: any) {
-    console.error('[Gemini Server] Unexpected error:', error);
-    return res.status(500).json({ error: error?.message || 'Internal server error' });
+    const status = typeof error?.status === 'number' && error.status >= 400 && error.status < 600 ? error.status : 500;
+    const message = error?.message || 'All configured LLM providers failed.';
+    console.error('[LLM Generate] Error:', message);
+    return res.status(status).json({ error: message });
   }
 });
 
-// Server-side Gemini Streaming API endpoint (SSE)
+// Server-side multi-provider LLM Streaming API endpoint (SSE)
 app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
   try {
     if (!isAllowedOrigin(req)) {
@@ -288,27 +154,6 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
       return res.status(413).json({ error: 'Payload too large. Prompt context exceeds allowable limit.' });
     }
 
-    const apiKey = getGeminiApiKey();
-    if (!apiKey) {
-      return res.status(500).json({ error: 'Server configuration error: GEMINI_API_KEY is not set.' });
-    }
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build'
-        }
-      }
-    });
-
-    const allowedModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
-    const baseModels = options?.preferFlashLite === false
-      ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
-      : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
-    const models = orderModelsByCooldown(baseModels);
-
-    // Setup Server-Sent Events headers
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -322,92 +167,35 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
       isClientConnected = false;
     });
 
-    let streamStarted = false;
-    let lastError: any = null;
-    let lastParsedError: { status: number; message: string; isAuthError: boolean } | null = null;
-
-    for (const model of models) {
-      if (!allowedModels.includes(model)) continue;
-      if (!isClientConnected) break;
-      try {
-        const safeConfig: Record<string, any> = {
-          ...(params?.config || {})
-        };
-        const supportsThinkingLevel = model.startsWith('gemini-3') || model.startsWith('gemini-4');
-        if (supportsThinkingLevel) {
-          const userThinkingLevel = params?.config?.thinkingConfig?.thinkingLevel;
-          const thinkingLevel = model === 'gemini-3.1-flash-lite'
-            ? (userThinkingLevel || ThinkingLevel.MINIMAL)
-            : ((userThinkingLevel && userThinkingLevel !== ThinkingLevel.MINIMAL) ? userThinkingLevel : (options?.thinkingLevel || ThinkingLevel.LOW));
-          safeConfig.thinkingConfig = { thinkingLevel };
-        } else {
-          delete safeConfig.thinkingConfig;
-        }
-
-        if (model.startsWith('gemini-4')) {
-          delete safeConfig.temperature;
-          delete safeConfig.topP;
-          delete safeConfig.topK;
-          delete safeConfig.candidateCount;
-        }
-
-        const responseStream = await ai.models.generateContentStream({
-          ...(params || {}),
-          model,
-          config: safeConfig
-        });
-
-        let modelEmittedText = false;
-        for await (const chunk of responseStream) {
-          if (!isClientConnected) break;
-          const text = chunk.text;
-          if (text && text.length > 0) {
-            streamStarted = true;
-            modelEmittedText = true;
+    try {
+      await executeLlmStream(params, options, process.env, {
+        isAborted: () => !isClientConnected,
+        onText: (text) => {
+          if (isClientConnected) {
             res.write(`data: ${JSON.stringify({ text })}\n\n`);
           }
-        }
-
-        if (!modelEmittedText && isClientConnected) {
-          throw new Error(`Model ${model} completed without emitting text.`);
-        }
-
-        modelCooldownUntil.delete(model);
-        if (isClientConnected) {
-          res.write('data: [DONE]\n\n');
-          res.end();
-        }
-        return;
-      } catch (err: any) {
-        lastError = err;
-        lastParsedError = parseGeminiError(err);
-        if (streamStarted) {
+        },
+        onMeta: (meta) => {
           if (isClientConnected) {
-            res.write(`data: ${JSON.stringify({ error: lastParsedError.message, status: lastParsedError.status })}\n\n`);
-            res.end();
+            res.write(`data: ${JSON.stringify({ meta })}\n\n`);
           }
-          return;
         }
-        if (lastParsedError.isAuthError) {
-          console.warn(`[Gemini Stream] Authentication failed on model ${model}: ${lastParsedError.message}`);
-          break;
-        }
-        if (lastParsedError.status === 429) {
-          modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
-        }
-        console.warn(`[Gemini Stream] Model ${model} failed:`, err?.message || err);
-        continue;
+      });
+
+      if (isClientConnected) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+    } catch (streamErr: any) {
+      if (isClientConnected) {
+        const finalStatus = typeof streamErr?.status === 'number' ? streamErr.status : 500;
+        const finalMessage = streamErr?.message || 'All configured LLM providers failed.';
+        res.write(`data: ${JSON.stringify({ error: finalMessage, status: finalStatus })}\n\n`);
+        res.end();
       }
     }
-
-    if (!streamStarted && isClientConnected) {
-      const finalMessage = lastParsedError?.message || lastError?.message || 'All Gemini models failed.';
-      const finalStatus = lastParsedError?.status || 500;
-      res.write(`data: ${JSON.stringify({ error: finalMessage, status: finalStatus })}\n\n`);
-      res.end();
-    }
   } catch (error: any) {
-    console.error('[Gemini Stream] Unexpected error:', error);
+    console.error('[LLM Stream] Unexpected error:', error);
     if (!res.headersSent) {
       const parsed = parseGeminiError(error);
       return res.status(parsed.status).json({ error: parsed.message });
