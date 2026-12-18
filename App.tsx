@@ -21,6 +21,13 @@ import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, ge
 import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches, PlanGenerationProgress, fetchLlmSystemStatus, getClientLlmTelemetry, subscribeLlmTelemetry, LlmStatusSnapshot, ClientLlmTelemetry } from './services/geminiService';
 import { buildAthleteCacheKey, loadCachedAthleteHistory, saveCachedAthleteHistory, clearCachedAthleteHistory } from './services/cacheDb';
 import { 
+  getNotificationSettings, 
+  saveNotificationSettings, 
+  requestNotificationPermission, 
+  sendWorkoutNotification, 
+  initNotificationScheduler 
+} from './services/notificationService';
+import { 
   PlanDirective, 
   parsePlanDirectives, 
   serializePlanDirectives, 
@@ -114,7 +121,8 @@ import {
   Footprints,
   Waves,
   Server,
-  Cpu
+  Cpu,
+  Bell
 } from 'lucide-react';
 
 const CyclistIcon = ({ size = 24, className = "" }: { size?: number, className?: string }) => (
@@ -558,7 +566,8 @@ const App: React.FC = () => {
   const [showAdditionalStats, setShowAdditionalStats] = useState(false);
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library' | 'versions' | 'system_status'>('main');
+  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library' | 'versions' | 'system_status' | 'notifications'>('main');
+  const [notifSettings, setNotifSettings] = useState(() => getNotificationSettings());
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [llmStatusLoading, setLlmStatusLoading] = useState(false);
   const [llmStatusError, setLlmStatusError] = useState<string | null>(null);
@@ -2276,6 +2285,39 @@ const App: React.FC = () => {
     }, 1200);
     return () => clearTimeout(timeout);
   }, [messages, currentUser, syncToCloud]);
+
+  // Initialize Notification Scheduler
+  useEffect(() => {
+    initNotificationScheduler(() => {
+      const cur = suggestion ? (showAlternative ? suggestion.alternative : suggestion.primary) : null;
+      if (!cur) return null;
+      return {
+        title: cur.title,
+        description: cur.description,
+        duration: cur.duration_minutes,
+        intensity: cur.intensity
+      };
+    });
+  }, [suggestion, showAlternative]);
+
+  const handleToggleNotifications = async (enabled: boolean) => {
+    if (enabled) {
+      const granted = await requestNotificationPermission();
+      if (!granted) {
+        alert('Notification permission was denied or not supported in this browser.');
+        return;
+      }
+    }
+    const updated = { ...notifSettings, enabled };
+    setNotifSettings(updated);
+    saveNotificationSettings(updated);
+  };
+
+  const handleTimeChange = (scheduledTime: string) => {
+    const updated = { ...notifSettings, scheduledTime };
+    setNotifSettings(updated);
+    saveNotificationSettings(updated);
+  };
 
   // Sync training plan changes to Firestore (include planContext so remote snapshots never revert directives)
   useEffect(() => {
@@ -5370,6 +5412,29 @@ const App: React.FC = () => {
 
                 <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl overflow-hidden divide-y divide-white/[0.04] shadow-sm">
                   <button
+                    onClick={() => setSettingsView("notifications")}
+                    className={`w-full min-h-[56px] p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'notifications'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
+                        <Bell size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Notifications</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium truncate">Daily morning workout push reminders</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className="text-[10px] font-semibold text-slate-300">{notifSettings.enabled ? 'Active' : 'Manage'}</span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+
+                  <button
                     onClick={() => setSettingsView("versions")}
                     className={`w-full min-h-[56px] p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
                       effectiveDesktopSettingsView === 'versions'
@@ -5848,6 +5913,79 @@ const App: React.FC = () => {
                     onWorkoutUploaded={upsertIntervalsPlannedEvent}
                     onAddToWeeklyPlan={addLibraryWorkoutToWeeklyPlan}
                   />
+                )}
+
+                {settingsView === "notifications" && (
+                  <div className="space-y-4 animate-in fade-in duration-200 pb-4 max-w-xl">
+                    <div className="bg-white/[0.02] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
+                          <Bell size={20} />
+                        </div>
+                        <div>
+                          <h2 className="text-sm font-bold text-white tracking-tight">Daily Morning Workout Reminders</h2>
+                          <p className="text-xs text-slate-400 mt-0.5">Push today&apos;s tailored coaching summary to your phone or desktop.</p>
+                        </div>
+                      </div>
+
+                      <div className="border-t border-white/[0.06] pt-4 space-y-4">
+                        <div className="flex items-center justify-between gap-4">
+                          <div>
+                            <p className="text-xs font-bold text-white">Enable Notifications</p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">Supports iPhone/Android PWA and desktop browsers.</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleNotifications(!notifSettings.enabled)}
+                            className={`w-12 h-7 rounded-full transition-colors relative cursor-pointer ${
+                              notifSettings.enabled ? 'bg-emerald-500' : 'bg-white/10'
+                            }`}
+                          >
+                            <div className={`w-5 h-5 rounded-full bg-white absolute top-1 transition-transform ${
+                              notifSettings.enabled ? 'translate-x-6' : 'translate-x-1'
+                            }`} />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-4 border-t border-white/[0.06] pt-4">
+                          <div>
+                            <p className="text-xs font-bold text-white">Reminder Time</p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">Select your preferred morning check-in time.</p>
+                          </div>
+                          <input
+                            type="time"
+                            value={notifSettings.scheduledTime}
+                            onChange={(e) => handleTimeChange(e.target.value)}
+                            className="bg-white/[0.05] border border-white/10 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white outline-none focus:border-emerald-500/50 cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="border-t border-white/[0.06] pt-4 flex items-center justify-between">
+                          <div>
+                            <p className="text-xs font-bold text-white">Test Notification</p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">Trigger an instant test notification right now.</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const granted = await requestNotificationPermission();
+                              if (!granted) {
+                                alert('Please allow notifications in your browser settings first.');
+                                return;
+                              }
+                              const cur = suggestion ? (showAlternative ? suggestion.alternative : suggestion.primary) : null;
+                              const title = cur ? `🚴 Today: ${cur.title}` : `🚴 waTTson Daily Coaching`;
+                              const body = cur ? `${cur.duration_minutes}m · ${cur.intensity} Intensity. ${cur.description}` : `Your daily training summary is ready!`;
+                              sendWorkoutNotification(title, body);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-xs font-bold text-white transition-all active:scale-95 cursor-pointer"
+                          >
+                            Send Test Notification
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {settingsView === "versions" && (

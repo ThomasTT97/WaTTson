@@ -17,6 +17,26 @@ export const LAST_SEEN_VERSION_KEY = 'wattson_last_seen_version';
 
 export const APP_RELEASES: AppReleaseEntry[] = [
   {
+    version: '1.5.0',
+    date: 'Dec 2026',
+    title: 'Daily Push Notifications & Multi-Provider Key Support',
+    summary: 'Added scheduled daily workout notifications for iPhone and Android web app installs, alongside robust key resolution for external AI providers.',
+    changes: [
+      {
+        type: 'New',
+        text: 'Added daily coaching push notifications supporting both iOS PWA and Android devices, with customizable reminder times (default 07:30 AM).'
+      },
+      {
+        type: 'Improved',
+        text: 'Expanded environment variable matching for Groq, Cerebras, Mistral, OpenRouter, and GitHub Models to recognize custom key names in Cloudflare Pages.'
+      },
+      {
+        type: 'Fixed',
+        text: 'Ensured external LLM providers properly appear and activate when configured in deployed hosting environments.'
+      }
+    ]
+  },
+  {
     version: '1.4.0',
     date: 'Dec 2026',
     title: 'Multi-Provider LLM Failover & System Status',
