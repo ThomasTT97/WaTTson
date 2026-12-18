@@ -38,6 +38,7 @@ export const requestNotificationPermission = async (): Promise<boolean> => {
   }
 
   try {
+    if (Notification.permission === 'granted') return true;
     const permission = await Notification.requestPermission();
     return permission === 'granted';
   } catch (err) {
@@ -46,10 +47,7 @@ export const requestNotificationPermission = async (): Promise<boolean> => {
   }
 };
 
-export const sendWorkoutNotification = (title: string, body: string) => {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
-
+const executeShowNotification = (title: string, body: string) => {
   try {
     const options: NotificationOptions = {
       body,
@@ -60,18 +58,55 @@ export const sendWorkoutNotification = (title: string, body: string) => {
       renotify: true
     };
 
-    if ('serviceWorker' in navigator && navigator.serviceWorker.ready) {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
       navigator.serviceWorker.ready.then((reg) => {
-        reg.showNotification(title, options);
+        reg.showNotification(title, options).catch(() => {
+          try {
+            new Notification(title, options);
+          } catch {
+            alert(`${title}\n\n${body}`);
+          }
+        });
       }).catch(() => {
-        new Notification(title, options);
+        try {
+          new Notification(title, options);
+        } catch {
+          alert(`${title}\n\n${body}`);
+        }
       });
     } else {
-      new Notification(title, options);
+      try {
+        new Notification(title, options);
+      } catch {
+        alert(`${title}\n\n${body}`);
+      }
     }
   } catch (err) {
     console.error('Error showing workout notification:', err);
+    alert(`${title}\n\n${body}`);
   }
+};
+
+export const sendWorkoutNotification = (title: string, body: string) => {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    alert(`${title}\n\n${body}`);
+    return;
+  }
+
+  if (Notification.permission !== 'granted') {
+    Notification.requestPermission().then((perm) => {
+      if (perm === 'granted') {
+        executeShowNotification(title, body);
+      } else {
+        alert(`${title}\n\n${body}`);
+      }
+    }).catch(() => {
+      alert(`${title}\n\n${body}`);
+    });
+    return;
+  }
+
+  executeShowNotification(title, body);
 };
 
 let notificationTimer: any = null;
@@ -88,7 +123,7 @@ export const initNotificationScheduler = (
 
   const checkAndNotify = () => {
     const settings = getNotificationSettings();
-    if (!settings.enabled || Notification.permission !== 'granted') return;
+    if (!settings.enabled) return;
 
     const now = new Date();
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
