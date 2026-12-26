@@ -17,7 +17,7 @@ import {
   PlannedWorkout,
   formatDuration
 } from './types';
-import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout, getIntervalsApiTelemetry, subscribeIntervalsTelemetry, IntervalsApiTelemetry } from './services/intervalsService';
+import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, createManualActivity, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout, getIntervalsApiTelemetry, subscribeIntervalsTelemetry, IntervalsApiTelemetry } from './services/intervalsService';
 import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches, PlanGenerationProgress, fetchLlmSystemStatus, getClientLlmTelemetry, subscribeLlmTelemetry, LlmStatusSnapshot, ClientLlmTelemetry } from './services/geminiService';
 import { buildAthleteCacheKey, loadCachedAthleteHistory, saveCachedAthleteHistory, clearCachedAthleteHistory } from './services/cacheDb';
 import { 
@@ -43,7 +43,8 @@ import {
   stripDirectivesForDisabledDiscipline,
   detectWorkoutFocusType,
   isFocusTypeAllowedBySettings,
-  syncFocusTitleDuration
+  syncFocusTitleDuration,
+  extractExplicitDate
 } from './services/directiveService';
 import { ActivityCard } from './components/ActivityCard';
 import { SuggestedWorkoutCard, formatPlannedRideTitle, PlannedWorkoutSyncStatus } from './components/SuggestedWorkoutCard';
@@ -1099,11 +1100,31 @@ const App: React.FC = () => {
     switchTab = true
   ) => {
     const today = getTodayDateString();
+    const trimmedDirective = newTweakDirective.trim();
+
+    // Never allow past-dated or completed-workout-logging directives to adapt today's or upcoming plan
+    if (!updatedDays) {
+      const isRecurringDirective = /\b(every|always|each|recurring)\b/i.test(trimmedDirective);
+      const explicitDirIso = extractExplicitDate(trimmedDirective.toLowerCase(), today);
+      if (!isRecurringDirective && explicitDirIso && explicitDirIso < today) {
+        return;
+      }
+      const isPastWorkoutLogDirective =
+        /\b(went to the gym|did a gym|completed a gym|logged|already went|earlier this week|last week|eerder deze week|vorige week|ging naar de sportschool|naar de sportschool geweest)\b/i.test(trimmedDirective) &&
+        !/\b(today|tomorrow|tonight|this afternoon|this evening|vandaag|morgen|adapt|adjust|reschedule|change\s+today|update\s+today)\b/i.test(trimmedDirective);
+      const isPastRelativeWithoutToday =
+        /\b(yesterday|gisteren)\b/i.test(trimmedDirective) &&
+        !/\b(today|tomorrow|vandaag|morgen|adapt|adjust|reschedule)\b/i.test(trimmedDirective);
+      if (!isRecurringDirective && (isPastWorkoutLogDirective || isPastRelativeWithoutToday)) {
+        return;
+      }
+    }
+
     const parsed = parsePlanDirectives(planContextRef.current);
 
     const newDir: PlanDirective = {
       id: `dir_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      text: newTweakDirective.trim(),
+      text: trimmedDirective,
       requestedAt: today,
       createdAt: Date.now()
     };
@@ -1293,44 +1314,73 @@ const App: React.FC = () => {
       safeSetItem('wattson_saved_weekly_briefing', JSON.stringify(harmonizedResult));
     }
 
-    // Invalidate daily suggestion cache so Today's suggestion stays aligned with updated availability
-    try {
-      localStorage.removeItem('wattson_daily_cache');
-      if (harmonizedResult && harmonizedResult.days.length > 0 && suggestion && suggestion.date === today) {
-        const nowToday = new Date();
-        const todayItems = harmonizedResult.days.filter(d => {
-          const pd = parseBriefingDayDate(d.day, nowToday);
-          return pd ? toLocalDateStr(pd) === today : false;
-        });
-        const todayAdapted =
-          todayItems.find(d => d.isAdditionalSession) ||
-          todayItems[0] ||
-          harmonizedResult.days[0];
-        const isRestToday = todayAdapted.intensity === 'Rest' || (todayAdapted.duration_target || 0) <= 0;
-        const mappedIntensity: 'Low' | 'Moderate' | 'High' | 'Rest' = isRestToday
-          ? 'Rest'
-          : todayAdapted.intensity === 'Easy'
-          ? 'Low'
-          : todayAdapted.intensity === 'Hard'
-          ? 'High'
-          : 'Moderate';
-        const updatedSuggestion: DailySuggestion = {
-          ...suggestion,
-          primary: {
-            ...suggestion.primary,
-            title: todayAdapted.focus,
-            description: todayAdapted.why || suggestion.primary.description,
-            intensity: mappedIntensity,
-            duration_minutes: todayAdapted.duration_target || 0,
-            type: isRestToday ? 'endurance' : (todayAdapted.workout_steps && todayAdapted.workout_steps.length > 3 ? 'intervals' : 'endurance'),
-            tss: todayAdapted.load_target || 0,
-            workout_steps: todayAdapted.workout_steps || []
+    // Compute directive schedule map once so we only invalidate/update Today's suggestion when today is actually targeted
+    const newDirSchedule = parseDetailedScheduleFromDirective(JSON.stringify([newDir]));
+    const todayToken = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date().getDay()];
+    const hasExplicitOtherDateOnly = Boolean(
+      newDirSchedule &&
+      Object.keys(newDirSchedule.byDate).length > 0 &&
+      !newDirSchedule.byDate[today] &&
+      Object.keys(newDirSchedule.byWeekday).length === 0
+    );
+    const hasAdditionalOtherDateOnly = Boolean(
+      isSecondSessionReq &&
+      newDirSchedule?.additionalByDate &&
+      Object.keys(newDirSchedule.additionalByDate).length > 0 &&
+      !newDirSchedule.additionalByDate[today]
+    );
+    const targetsToday = Boolean(
+      isFullWeeklySchedule ||
+      (newDirSchedule && (
+        Boolean(newDirSchedule.byDate[today]) ||
+        (!hasExplicitOtherDateOnly && Boolean(newDirSchedule.byWeekday[todayToken])) ||
+        Boolean(newDirSchedule.additionalByDate?.[today]?.length) ||
+        (!hasAdditionalOtherDateOnly && Boolean(newDirSchedule.additionalByWeekday?.[todayToken]?.length))
+      )) ||
+      (!newDirSchedule && !hasExplicitOtherDateOnly)
+    );
+
+    // Only invalidate daily suggestion cache / update suggestion when Today is actually targeted
+    if (targetsToday) {
+      try {
+        localStorage.removeItem('wattson_daily_cache');
+        if (harmonizedResult && harmonizedResult.days.length > 0 && suggestion && suggestion.date === today) {
+          const nowToday = new Date();
+          const todayItems = harmonizedResult.days.filter(d => {
+            const pd = parseBriefingDayDate(d.day, nowToday);
+            return pd ? toLocalDateStr(pd) === today : false;
+          });
+          const todayAdapted =
+            todayItems.find(d => d.isAdditionalSession) ||
+            todayItems[0];
+          if (todayAdapted) {
+            const isRestToday = todayAdapted.intensity === 'Rest' || (todayAdapted.duration_target || 0) <= 0;
+            const mappedIntensity: 'Low' | 'Moderate' | 'High' | 'Rest' = isRestToday
+              ? 'Rest'
+              : todayAdapted.intensity === 'Easy'
+              ? 'Low'
+              : todayAdapted.intensity === 'Hard'
+              ? 'High'
+              : 'Moderate';
+            const updatedSuggestion: DailySuggestion = {
+              ...suggestion,
+              primary: {
+                ...suggestion.primary,
+                title: todayAdapted.focus,
+                description: todayAdapted.why || suggestion.primary.description,
+                intensity: mappedIntensity,
+                duration_minutes: todayAdapted.duration_target || 0,
+                type: isRestToday ? 'endurance' : (todayAdapted.workout_steps && todayAdapted.workout_steps.length > 3 ? 'intervals' : 'endurance'),
+                tss: todayAdapted.load_target || 0,
+                workout_steps: todayAdapted.workout_steps || []
+              }
+            };
+            setSuggestion(updatedSuggestion);
+            safeSetItem('wattson_daily_cache', JSON.stringify(updatedSuggestion));
           }
-        };
-        setSuggestion(updatedSuggestion);
-        safeSetItem('wattson_daily_cache', JSON.stringify(updatedSuggestion));
-      }
-    } catch {}
+        }
+      } catch {}
+    }
 
     // Always sync planContext AND weeklyBriefingJson together atomically to avoid Firestore snapshot reverting planContext!
     if (currentUserRef.current) {
@@ -1341,7 +1391,6 @@ const App: React.FC = () => {
     }
 
     // 2. Skip redundant AI weekly rebuild when a single-day chat update was already resolved deterministically client-side
-    const newDirSchedule = parseDetailedScheduleFromDirective(JSON.stringify([newDir]));
     const hasDeterministicDayRule = Boolean(
       newDirSchedule &&
       (Object.keys(newDirSchedule.byDate).length > 0 ||
@@ -1378,6 +1427,10 @@ const App: React.FC = () => {
   const handleAddTweakFromApp = (newTweakDirective: string, weekIndex?: number, switchTab = true) => {
     handleApplyScheduleChange(newTweakDirective, undefined, weekIndex, switchTab);
   };
+
+
+
+
 
   const formatWorkoutStepsForIntervals = useCallback((steps: any[] | undefined, fallbackText?: string) => {
     if (!steps || steps.length === 0) return fallbackText || '';
@@ -1871,6 +1924,110 @@ const App: React.FC = () => {
         setCloudSyncStatus('error');
       });
   }, [currentUser]);
+
+  const handleAddWorkoutFromChat = useCallback(async (
+    tagText: string
+  ): Promise<{ syncedToIntervals: boolean; error?: string; activity?: Activity }> => {
+    try {
+      const dateMatch = tagText.match(/date:\s*["']?(\d{4}-\d{2}-\d{2})["']?/i);
+      const durMatch = tagText.match(/duration(?:Mins)?:\s*(\d+)/i);
+      const nameMatch = tagText.match(/name:\s*"([^"]+)"|name:\s*([^,]+)/i);
+      const musclesMatch = tagText.match(/muscles?:\s*"([^"]+)"|muscles?:\s*([^,]+)/i);
+
+      if (!dateMatch?.[1]) {
+        console.warn('Skipping ADD_WORKOUT tag without a valid YYYY-MM-DD date:', tagText);
+        return { syncedToIntervals: false, error: 'Missing valid YYYY-MM-DD date.' };
+      }
+
+      const dateStr = dateMatch[1].trim();
+      const durationMins = durMatch ? Math.max(1, parseInt(durMatch[1], 10)) : 60;
+      const muscles = musclesMatch ? (musclesMatch[1] || musclesMatch[2]).trim().replace(/^["']|["']$/g, '') : 'General';
+      const name = nameMatch ? (nameMatch[1] || nameMatch[2]).trim().replace(/^["']|["']$/g, '') : `Gym Workout (${muscles})`;
+      const estimatedLoad = Math.round(durationMins * 0.6);
+      const tempId = `gym_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const muscleSlug = muscles.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'general';
+      const externalId = `wattson_gym_${dateStr}_${durationMins}_${muscleSlug}`;
+
+      const newActivity: Activity = {
+        id: tempId,
+        name,
+        type: 'WeightTraining',
+        start_date_local: `${dateStr}T10:00:00`,
+        distance: 0,
+        moving_time: durationMins * 60,
+        elapsed_time: durationMins * 60,
+        total_elevation_gain: 0,
+        training_load: estimatedLoad,
+        icu_training_load: estimatedLoad,
+        external_id: externalId
+      };
+
+      setActivities(prev => {
+        const updated = [newActivity, ...(prev || [])].sort((a, b) =>
+          (b.start_date_local || '').localeCompare(a.start_date_local || '')
+        );
+        try {
+          safeSetItem('wattson_activities_cache', JSON.stringify(updated.slice(0, 100)));
+        } catch {}
+        return updated;
+      });
+
+      const activeCreds = credsRef.current;
+      if (!activeCreds || !hasIntervalsCalendarAccess(activeCreds)) {
+        return { syncedToIntervals: false, activity: newActivity };
+      }
+
+      try {
+        const created = await createManualActivity(activeCreds, {
+          name,
+          type: 'WeightTraining',
+          date: dateStr,
+          start_time: '10:00:00',
+          moving_time: durationMins * 60,
+          elapsed_time: durationMins * 60,
+          description: `Muscles trained: ${muscles}\nLogged via waTTson`,
+          icu_training_load: estimatedLoad,
+          external_id: externalId
+        });
+
+        const mergedActivity: Activity = {
+          ...newActivity,
+          ...created,
+          id: created.id || tempId,
+          name: created.name || name,
+          type: created.type || 'WeightTraining',
+          start_date_local: created.start_date_local || newActivity.start_date_local,
+          moving_time: created.moving_time || newActivity.moving_time,
+          elapsed_time: created.elapsed_time || newActivity.elapsed_time,
+          training_load: created.training_load ?? created.icu_training_load ?? estimatedLoad,
+          icu_training_load: created.icu_training_load ?? created.training_load ?? estimatedLoad
+        };
+
+        setActivities(prev => {
+          const withoutTemp = (prev || []).filter(a => a.id !== tempId && a.id !== mergedActivity.id);
+          const updated = [mergedActivity, ...withoutTemp].sort((a, b) =>
+            (b.start_date_local || '').localeCompare(a.start_date_local || '')
+          );
+          try {
+            safeSetItem('wattson_activities_cache', JSON.stringify(updated.slice(0, 100)));
+          } catch {}
+          return updated;
+        });
+
+        return { syncedToIntervals: activeCreds.apiKey !== 'demo', activity: mergedActivity };
+      } catch (pushErr: any) {
+        console.error('Failed to push completed gym workout to Intervals.icu:', pushErr);
+        return {
+          syncedToIntervals: false,
+          error: pushErr?.message || 'Could not reach Intervals.icu.',
+          activity: newActivity
+        };
+      }
+    } catch (e: any) {
+      console.error('Failed to add workout from chat:', e);
+      return { syncedToIntervals: false, error: e?.message || 'Unexpected error logging workout.' };
+    }
+  }, [hasIntervalsCalendarAccess]);
 
   // Extract all existing local preferences to push to centrally stored user data
   const extractLocalPreferencesToPush = useCallback((targetUserId?: string): { updates: Partial<UserCloudProfile>; hasPreferences: boolean } => {
@@ -5234,6 +5391,7 @@ const App: React.FC = () => {
             supplementaryDisciplines={supplementaryDisciplines}
             currentUser={currentUser}
             handleAddTweakFromApp={handleAddTweakFromApp}
+            handleAddWorkoutFromChat={handleAddWorkoutFromChat}
             safeSetItem={safeSetItem}
             syncToCloud={syncToCloud}
             saveUserCloudProfile={saveUserCloudProfile}

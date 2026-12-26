@@ -669,6 +669,18 @@ function parseSingleTextIntoScheduleMap(
   if (!target.additionalByDate) target.additionalByDate = {};
   let matchedAny = false;
   const trimmed = text.trim();
+  const lowerTrimmed = trimmed.toLowerCase();
+  const isRecurring = /\b(every|always|each|recurring)\b/i.test(trimmed);
+  const topExplicitIso = extractExplicitDate(lowerTrimmed, refDateStr);
+  if (!isRecurring && topExplicitIso && topExplicitIso < refDateStr) {
+    return false;
+  }
+  const looksLikePastWorkoutLog =
+    /\b(went to the gym|did a gym|completed a gym|logged|already went|earlier this week|last week|eerder deze week|vorige week|ging naar de sportschool|naar de sportschool geweest)\b/i.test(trimmed) &&
+    !/\b(today|tomorrow|tonight|this afternoon|this evening|vandaag|morgen|adapt|adjust|reschedule|change\s+today|update\s+today)\b/i.test(trimmed);
+  if (!isRecurring && looksLikePastWorkoutLog) {
+    return false;
+  }
   const isMultiDaySchedule =
     /weekly\s+schedule/i.test(trimmed) ||
     WEEKDAYS_SHORT.filter((short, idx) =>
@@ -888,6 +900,9 @@ function parseSingleTextIntoScheduleMap(
     const parsed = durMatch?.[1] ? parseDurationValueToMins(durMatch[1]) : null;
     const isRest = /\b(rest|rust|off|day\s*off)\b/i.test(trimmed);
     const explicitIso = extractExplicitDate(trimmed.toLowerCase(), refDateStr);
+    if (explicitIso && explicitIso < refDateStr && !isRecurring) {
+      return false;
+    }
     const targetIso = explicitIso || refDateStr;
 
     if (workoutType || parsed || isRest || /\b(replace|change|do|swap|make|gym|strength|run|swim|mobility)\b/i.test(trimmed)) {
@@ -1516,7 +1531,7 @@ function getTargetOffsetForWeekday(reqDateStr: string, textLower: string): numbe
 /**
  * Checks for explicit date strings like "July 28", "Jul 28", "28 July", "2026-07-28" in directive text.
  */
-function extractExplicitDate(textLower: string, reqDateStr: string): string | null {
+export function extractExplicitDate(textLower: string, reqDateStr: string): string | null {
   // Check ISO format YYYY-MM-DD
   const isoMatch = textLower.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
   if (isoMatch) {

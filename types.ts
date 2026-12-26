@@ -191,6 +191,8 @@ export interface ChatMessage {
   id?: string;
   timestamp?: number;
   isStreaming?: boolean;
+  intervalsSyncStatus?: 'syncing' | 'synced' | 'error' | 'local_only';
+  intervalsSyncError?: string;
 }
 
 export interface UserProfileAnalysis {

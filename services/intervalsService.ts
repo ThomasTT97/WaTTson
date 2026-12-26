@@ -1607,6 +1607,105 @@ export const uploadWorkout = async (
   }
 };
 
+export interface ManualActivityInput {
+  name: string;
+  type?: string;
+  date: string; // YYYY-MM-DD
+  start_time?: string; // HH:MM:SS
+  moving_time: number; // seconds
+  elapsed_time?: number; // seconds
+  description?: string;
+  icu_training_load?: number;
+  external_id?: string;
+}
+
+/**
+ * Creates a completed manual activity on Intervals.icu (not a planned calendar event).
+ * Uses POST /api/v1/athlete/{id}/activities/manual.
+ */
+export const createManualActivity = async (
+  creds: IntervalsCredentials,
+  activity: ManualActivityInput
+): Promise<Activity> => {
+  const timePart = activity.start_time || '10:00:00';
+  const startDateLocal = `${activity.date}T${timePart}`;
+  const movingTime = Math.max(60, Math.round(activity.moving_time));
+  const elapsedTime = Math.max(movingTime, Math.round(activity.elapsed_time ?? movingTime));
+
+  if (creds.apiKey === 'demo') {
+    return normalizeIntervalsActivity({
+      id: `demo-manual-${Date.now()}`,
+      name: activity.name,
+      type: activity.type || 'WeightTraining',
+      start_date_local: startDateLocal,
+      distance: 0,
+      moving_time: movingTime,
+      elapsed_time: elapsedTime,
+      total_elevation_gain: 0,
+      training_load: activity.icu_training_load,
+      icu_training_load: activity.icu_training_load,
+      external_id: activity.external_id,
+      source: 'WATTSON'
+    });
+  }
+
+  if (!creds.apiKey || !creds.athleteId) {
+    throw new Error("Intervals.icu API Key and Athlete ID are required to log completed workouts.");
+  }
+
+  const { apiKey, athleteId } = creds;
+  const encodedAthleteId = encodeURIComponent(athleteId);
+  const auth = btoa(`API_KEY:${apiKey.trim()}`);
+  const headers = {
+    'Authorization': `Basic ${auth}`,
+    'Content-Type': 'application/json',
+    'Accept': 'application/json'
+  };
+
+  const body: Record<string, any> = {
+    name: activity.name,
+    type: activity.type || 'WeightTraining',
+    start_date_local: startDateLocal,
+    moving_time: movingTime,
+    elapsed_time: elapsedTime
+  };
+  if (activity.description && activity.description.trim()) {
+    body.description = activity.description.trim();
+  }
+  if (typeof activity.icu_training_load === 'number' && activity.icu_training_load > 0) {
+    body.icu_training_load = Math.round(activity.icu_training_load);
+  }
+  if (activity.external_id && activity.external_id.trim()) {
+    body.external_id = activity.external_id.trim();
+  }
+
+  const url = `/api/v1/athlete/${encodedAthleteId}/activities/manual`;
+  const response = await intervalsFetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    let errMsg = errText || `HTTP ${response.status}`;
+    try {
+      const parsed = JSON.parse(errText);
+      errMsg = parsed?.error || parsed?.message || errMsg;
+    } catch {}
+    console.error("Intervals.icu manual activity error:", errText);
+    throw new Error(`Failed to log completed workout to Intervals.icu: ${errMsg}`);
+  }
+
+  const data = await response.json();
+  return normalizeIntervalsActivity({
+    ...body,
+    distance: 0,
+    total_elevation_gain: 0,
+    ...data
+  });
+};
+
 export const deletePlannedWorkout = async (
   creds: IntervalsCredentials,
   eventId: string | number

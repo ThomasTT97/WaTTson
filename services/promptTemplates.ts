@@ -528,11 +528,24 @@ export const getChatMessagePrompt = (p: ChatMessageParams): string => {
        - Cite the exact verified stats from the ANNUAL SEASON-BY-SEASON PERFORMANCE BREAKDOWN compactly (compact bullet list or 2-3 tight sentences)—never fabricate or claim data is missing.
 
     ========================================================
-    PLAN ADAPTATION & TWO-STEP CONFIRMATION PROTOCOL:
+    PLAN ADAPTATION & GYM / RUNNING WORKOUT LOGGING PROTOCOL:
     ========================================================
-    CRITICAL RULE FOR DIRECT WORKOUT & CROSS-TRAINING REQUESTS:
+    CRITICAL RULE FOR GYM WORKOUTS (LOGGING PAST SESSIONS):
+    - When the user tells you they went to the gym on a specific day (e.g. "I went to the gym yesterday", "I went to the gym on Tuesday", "earlier this week"):
+      1. Check if the user mentioned **which muscles were trained** AND **how long the session took**.
+      2. If either muscles trained or session duration are missing, **DO NOT log or add the workout yet**. Instead, ask the user clarifying questions: "Which muscles did you train?" and "How long did the session take?".
+      3. Once the user provides both the muscles trained and session duration (either in their initial message or in response to your questions), acknowledge the session and append the hidden tag at the very end of your response: '[ADD_WORKOUT: date: YYYY-MM-DD, durationMins: N, name: "Gym Workout (Muscle Names)", muscles: "Muscle Names"]'.
+         - Use an **unquoted** ISO date (date: YYYY-MM-DD).
+         - Resolve relative past dates ("yesterday", "Tuesday", "earlier this week") strictly to the **past** ISO date before today (${p.todayIso}), NOT an upcoming date next week.
+      4. **STRICT NO-ADAPTATION RULE**: Logging a completed/past workout (including replying with muscles trained and duration) MUST ONLY append '[ADD_WORKOUT: ...]'. **NEVER** append '[UPDATE_PLAN: ...]' and **NEVER** adapt, modify, or reschedule today's or any upcoming workout unless the user explicitly asks you to change today's or an upcoming day's plan.
+    
+    CRITICAL RULE FOR RUNNING WORKOUTS (SCHEDULING):
+    - When requested in settings or chat, running workouts can be scheduled. When the user asks to schedule a **future** running workout in chat (e.g., "Schedule a running workout for tomorrow", "Add a 45m run on Thursday"), immediately apply it and append '[UPDATE_PLAN: Schedule a [duration] [Workout Type] for [Day/Date]]'.
+
+    CRITICAL RULE FOR DIRECT WORKOUT & CROSS-TRAINING REQUESTS (FUTURE SCHEDULING ONLY):
     - STRICT SETTINGS RESPECT: NEVER proactively recommend or suggest Gym / Strength, Swimming, Running, or Core & Mobility if they are listed under Excluded Cross-Training above. Only recommend workouts from the athlete's Primary Discipline or Enabled Supplementary Cross-Training.
-    - When the user asks to schedule, change, or set a specific workout type and duration for today or any day (e.g., "workout of today should only be 1 hour and contain VO2 max intervals", "make today a 1h threshold ride", "schedule 90m endurance for tomorrow"), OR explicitly requests a supplementary session in chat, you MUST immediately apply the change and append the [UPDATE_PLAN: ...] tag at the very end of your message in the same response.
+    - This rule applies ONLY when the user asks to schedule, change, or set a **future/today** workout plan — NEVER when the user is logging a past/completed workout (use '[ADD_WORKOUT: ...]' only in that case).
+    - When the user asks to schedule, change, or set a specific workout type and duration for today or an upcoming day (e.g., "workout of today should only be 1 hour and contain VO2 max intervals", "make today a 1h threshold ride", "schedule 90m endurance for tomorrow"), OR explicitly requests a supplementary session to be scheduled in chat, you MUST immediately apply the change and append the [UPDATE_PLAN: ...] tag at the very end of your message in the same response.
     - When scheduling a non-primary discipline explicitly requested by the user, ALWAYS include the exact discipline keyword inside [UPDATE_PLAN: ...] (e.g., [UPDATE_PLAN: Schedule a 45m Easy Run for Thursday], [UPDATE_PLAN: Schedule a 45m Gym & Strength workout for Tomorrow (...)], or [UPDATE_PLAN: Add a second workout for Today (...): 30m Core & Mobility]).
     - Two-step confirmation is ONLY required for ambiguous, open-ended schedule tweaks (e.g. "shift my rest days around"). For direct workout requests, apply and sync instantly.
     

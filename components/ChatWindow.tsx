@@ -55,6 +55,7 @@ interface ChatWindowProps {
   ftp: number | null;
   currentUser: FirebaseUser | null;
   handleAddTweakFromApp: (directiveText: string, duration?: number, isScheduleUpdate?: boolean) => void;
+  handleAddWorkoutFromChat: (tagText: string) => Promise<{ syncedToIntervals: boolean; error?: string } | void> | void;
   safeSetItem: (key: string, value: string) => void;
   syncToCloud: (data: { chatHistoryJson: string }) => void;
   saveUserCloudProfile: (uid: string, data: { chatHistoryJson: string }) => Promise<any>;
@@ -117,6 +118,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     ftp,
     currentUser,
     handleAddTweakFromApp,
+    handleAddWorkoutFromChat,
     safeSetItem,
     saveUserCloudProfile,
     getChatStorageKey,
@@ -366,10 +368,23 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
         ? rawText
         : "I'm sorry, I couldn't generate a reply just now. Please try asking again.";
       const lowerText = fullText.toLowerCase();
+      const addWorkoutTag = '[add_workout:';
+      const addWorkoutIdx = lowerText.indexOf(addWorkoutTag);
+      let handledAddWorkout = false;
+      let workoutSpecToLog = '';
+      if (addWorkoutIdx !== -1) {
+        const closingIdx = fullText.indexOf(']', addWorkoutIdx);
+        if (closingIdx !== -1) {
+          workoutSpecToLog = fullText.substring(addWorkoutIdx + addWorkoutTag.length, closingIdx).trim();
+          if (workoutSpecToLog) {
+            handledAddWorkout = true;
+          }
+        }
+      }
+
       const tagMarker = '[update_plan:';
       const planUpdateIdx = lowerText.indexOf(tagMarker);
-
-      if (planUpdateIdx !== -1) {
+      if (!handledAddWorkout && planUpdateIdx !== -1) {
         const closingIdx = fullText.indexOf(']', planUpdateIdx);
         if (closingIdx !== -1) {
           const directive = fullText.substring(planUpdateIdx + tagMarker.length, closingIdx).trim();
@@ -380,24 +395,25 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       }
 
       let syncedMessages: ChatMessage[] | null = null;
+      let targetMsgId: string | undefined;
       setMessages(currentMsgs => {
         const copy = [...currentMsgs];
         const lastIdx = copy.length - 1;
         if (lastIdx >= 0 && copy[lastIdx].role === 'model') {
+          targetMsgId = copy[lastIdx].id;
           copy[lastIdx] = {
             ...copy[lastIdx],
-            text: fullText
+            text: fullText,
+            ...(handledAddWorkout ? { intervalsSyncStatus: 'syncing' as const } : {})
           };
         }
         syncedMessages = copy.slice(-50);
         return copy;
       });
 
-      setIsChatLoading(false);
-
-      setTimeout(() => {
-        if (!syncedMessages) return;
-        const serialized = JSON.stringify(syncedMessages);
+      const persistChatMessages = (msgs: ChatMessage[] | null) => {
+        if (!msgs) return;
+        const serialized = JSON.stringify(msgs);
         const key = getChatStorageKey(activeUid);
         safeSetItem(key, serialized);
         if (!activeUid) {
@@ -408,7 +424,65 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
             chatHistoryJson: serialized
           }).catch(console.error);
         }
+      };
+
+      setIsChatLoading(false);
+
+      setTimeout(() => {
+        persistChatMessages(syncedMessages);
       }, 0);
+
+      if (handledAddWorkout && workoutSpecToLog) {
+        Promise.resolve(handleAddWorkoutFromChat(workoutSpecToLog))
+          .then(result => {
+            const nextStatus: ChatMessage['intervalsSyncStatus'] = result?.syncedToIntervals
+              ? 'synced'
+              : result?.error
+              ? 'error'
+              : 'local_only';
+            const nextError = result?.error;
+            let updatedForSave: ChatMessage[] | null = null;
+            setMessages(currentMsgs => {
+              const copy = [...currentMsgs];
+              const matchIdx = targetMsgId
+                ? copy.findIndex(m => m.id === targetMsgId)
+                : copy.length - 1;
+              if (matchIdx >= 0 && copy[matchIdx].role === 'model') {
+                copy[matchIdx] = {
+                  ...copy[matchIdx],
+                  intervalsSyncStatus: nextStatus,
+                  intervalsSyncError: nextError
+                };
+              }
+              updatedForSave = copy.slice(-50);
+              return copy;
+            });
+            setTimeout(() => {
+              persistChatMessages(updatedForSave);
+            }, 0);
+          })
+          .catch(err => {
+            let updatedForSave: ChatMessage[] | null = null;
+            setMessages(currentMsgs => {
+              const copy = [...currentMsgs];
+              const matchIdx = targetMsgId
+                ? copy.findIndex(m => m.id === targetMsgId)
+                : copy.length - 1;
+              if (matchIdx >= 0 && copy[matchIdx].role === 'model') {
+                copy[matchIdx] = {
+                  ...copy[matchIdx],
+                  intervalsSyncStatus: 'error',
+                  intervalsSyncError: err?.message || 'Could not push to Intervals.icu.'
+                };
+              }
+              updatedForSave = copy.slice(-50);
+              return copy;
+            });
+            setTimeout(() => {
+              persistChatMessages(updatedForSave);
+            }, 0);
+          });
+      }
     });
 
     try {
@@ -503,7 +577,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
   };
 
   const handleCopyMessage = (text: string, idx: number) => {
-    const clean = text.replace(/\[UPDATE_PLAN:[^\]]*\]/g, '').trim();
+    const clean = text.replace(/\[(?:UPDATE_PLAN|ADD_WORKOUT):[^\]]*\]/gi, '').trim();
     navigator.clipboard.writeText(clean).then(() => {
       setCopiedIdx(idx);
       setTimeout(() => setCopiedIdx(null), 2000);
@@ -866,10 +940,19 @@ const ChatMessageItem: React.FC<{
 
   // Parse directives
   let cleanText = msg.text;
+  let addWorkoutFound: string | null = null;
+  const addMatch = cleanText.match(/\[ADD_WORKOUT:\s*([^\]]+)\]/i);
+  if (addMatch) {
+    addWorkoutFound = addMatch[1].trim();
+    cleanText = cleanText.replace(/\[ADD_WORKOUT:\s*[^\]]+\]/gi, '').trim();
+  }
+
   let directiveFound: string | null = null;
   const dirMatch = cleanText.match(/\[UPDATE_PLAN:\s*([^\]]+)\]/);
   if (dirMatch) {
-    directiveFound = dirMatch[1].trim();
+    if (!addWorkoutFound) {
+      directiveFound = dirMatch[1].trim();
+    }
     cleanText = cleanText.replace(/\[UPDATE_PLAN:\s*[^\]]+\]/g, '').trim();
   }
 
@@ -958,7 +1041,7 @@ const ChatMessageItem: React.FC<{
             <div className="text-[13px] leading-[1.6] break-words overflow-hidden">
               <FormattedCoachText text={mainBody} isStreaming={isCurrentlyStreaming} />
             </div>
-          ) : !directiveFound && !systemNote ? (
+          ) : !directiveFound && !addWorkoutFound && !systemNote ? (
             <p className="text-[13px] text-slate-400 italic leading-relaxed">
               Response could not be displayed. Please try asking again.
             </p>
@@ -975,6 +1058,35 @@ const ChatMessageItem: React.FC<{
                 <p className="text-xs text-slate-200 font-medium leading-snug mt-0.5">
                   {directiveFound}
                 </p>
+              </div>
+            </div>
+          )}
+
+          {addWorkoutFound && (
+            <div className="mt-3 pt-3 border-t border-white/[0.06] flex items-start gap-2.5">
+              <CheckCircle2 size={15} className={`shrink-0 mt-0.5 ${msg.intervalsSyncStatus === 'error' ? 'text-amber-400' : 'text-emerald-400'}`} />
+              <div className="min-w-0 flex-1">
+                <p className={`text-[10px] font-bold uppercase tracking-wider ${msg.intervalsSyncStatus === 'error' ? 'text-amber-400' : 'text-emerald-400'}`}>
+                  {msg.intervalsSyncStatus === 'synced' ? 'Training History & Intervals.icu Updated' : 'Training History Updated'}
+                </p>
+                <p className="text-xs text-slate-200 font-medium leading-snug mt-0.5">
+                  Added gym workout to training history ({addWorkoutFound})
+                </p>
+                {msg.intervalsSyncStatus === 'syncing' && (
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Pushing completed workout to Intervals.icu...
+                  </p>
+                )}
+                {msg.intervalsSyncStatus === 'synced' && (
+                  <p className="text-[11px] text-emerald-300/90 mt-1">
+                    Logged as a completed activity on Intervals.icu.
+                  </p>
+                )}
+                {msg.intervalsSyncStatus === 'error' && (
+                  <p className="text-[11px] text-amber-300/90 mt-1">
+                    Saved locally. {msg.intervalsSyncError || 'Could not push to Intervals.icu.'}
+                  </p>
+                )}
               </div>
             </div>
           )}
