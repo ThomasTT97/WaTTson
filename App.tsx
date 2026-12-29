@@ -44,7 +44,9 @@ import {
   detectWorkoutFocusType,
   isFocusTypeAllowedBySettings,
   syncFocusTitleDuration,
-  extractExplicitDate
+  extractExplicitDate,
+  clampDurationForWorkoutType,
+  buildStructuredWorkoutForType
 } from './services/directiveService';
 import { ActivityCard } from './components/ActivityCard';
 import { SuggestedWorkoutCard, formatPlannedRideTitle, PlannedWorkoutSyncStatus } from './components/SuggestedWorkoutCard';
@@ -377,8 +379,9 @@ const App: React.FC = () => {
       }
       if (saved) {
         const parsed = JSON.parse(saved);
+        const savedMeth = (localStorage.getItem('wattson_training_methodology') as TrainingMethodology) || 'polarized';
         return harmonizeBriefingWithAvailability(
-          normalizeBriefingDays(parsed, cleanedCtx, savedMode, savedSupp),
+          normalizeBriefingDays(parsed, cleanedCtx, savedMode, savedSupp, savedMeth),
           cleanedCtx,
           userFtp
         );
@@ -911,9 +914,34 @@ const App: React.FC = () => {
 
         if (hadExistingWorkout && existingDay) {
           const oldDur = existingDay.duration_target || 60;
+          const existingType = detectWorkoutFocusType(existingDay.focus);
+          const effectiveMins = clampDurationForWorkoutType(existingType, requestedMins);
+          const isNonCyclingDay =
+            existingType === 'strength' ||
+            existingType === 'mobility' ||
+            existingType === 'run' ||
+            existingType === 'swim' ||
+            isNonCyclingFocus(existingDay.focus);
+
+          if (existingType && (existingType === 'strength' || existingType === 'mobility') && effectiveMins !== requestedMins) {
+            const built = buildStructuredWorkoutForType(existingType, effectiveMins, userFtp);
+            adaptedDays.push({
+              ...existingDay,
+              day: dayName,
+              focus: built.focus,
+              intensity: built.intensity,
+              duration_target: effectiveMins,
+              load_target: built.load_target,
+              workout_steps: built.workout_steps,
+              why: existingDay.why || built.why,
+              manualOverride: undefined
+            });
+            return;
+          }
           
           // Intelligent scaling: Adjust Easy steps, preserve Work steps
           const isWorkStep = (s: any) => {
+            if (isNonCyclingDay) return false;
             const pct = s.target_pct || (s.target_watts && userFtp ? s.target_watts / userFtp : 0);
             if (pct > 0.75) return true;
             const label = (s.label || '').toLowerCase();
@@ -922,7 +950,7 @@ const App: React.FC = () => {
 
           const fillerSteps = (existingDay.workout_steps || []).filter(s => !isWorkStep(s));
           const fillerDuration = fillerSteps.reduce((sum, s) => sum + (s.duration || 0), 0);
-          const diff = requestedMins - oldDur;
+          const diff = effectiveMins - oldDur;
 
           let scaledSteps;
           if (existingDay.workout_steps && existingDay.workout_steps.length > 0) {
@@ -933,16 +961,18 @@ const App: React.FC = () => {
                 const newDur = Math.max(1, Math.round(step.duration * fillerScale));
                 return {
                   ...step,
+                  ...(isNonCyclingDay ? { target_pct: 0, target_watts: 0 } : {}),
                   duration: newDur,
                   label: step.label ? step.label.replace(/^\d+m\s*/, `${newDur}m `) : `${newDur}m Step`
                 };
               });
             } else {
-              const scale = requestedMins / oldDur;
+              const scale = effectiveMins / oldDur;
               scaledSteps = existingDay.workout_steps.map(step => {
                 const newDur = Math.max(1, Math.round(step.duration * scale));
                 return {
                   ...step,
+                  ...(isNonCyclingDay ? { target_pct: 0, target_watts: 0 } : {}),
                   duration: newDur,
                   label: step.label ? step.label.replace(/^\d+m\s*/, `${newDur}m `) : `${newDur}m Step`
                 };
@@ -950,26 +980,26 @@ const App: React.FC = () => {
             }
           } else {
             scaledSteps = [
-                { duration: Math.max(5, Math.round(requestedMins * 0.15)), target_pct: 0.55, target_watts: Math.round(userFtp * 0.55), label: `${Math.max(5, Math.round(requestedMins * 0.15))}m Warm-up (55% FTP)` },
-                { duration: Math.max(10, Math.round(requestedMins * 0.7)), target_pct: 0.68, target_watts: Math.round(userFtp * 0.68), label: `${Math.max(10, Math.round(requestedMins * 0.7))}m Aerobic Pace (68% FTP)` },
-                { duration: Math.max(5, Math.round(requestedMins * 0.15)), target_pct: 0.55, target_watts: Math.round(userFtp * 0.55), label: `${Math.max(5, Math.round(requestedMins * 0.15))}m Cool-down (55% FTP)` }
+                { duration: Math.max(5, Math.round(effectiveMins * 0.15)), target_pct: 0.55, target_watts: Math.round(userFtp * 0.55), label: `${Math.max(5, Math.round(effectiveMins * 0.15))}m Warm-up (55% FTP)` },
+                { duration: Math.max(10, Math.round(effectiveMins * 0.7)), target_pct: 0.68, target_watts: Math.round(userFtp * 0.68), label: `${Math.max(10, Math.round(effectiveMins * 0.7))}m Aerobic Pace (68% FTP)` },
+                { duration: Math.max(5, Math.round(effectiveMins * 0.15)), target_pct: 0.55, target_watts: Math.round(userFtp * 0.55), label: `${Math.max(5, Math.round(effectiveMins * 0.15))}m Cool-down (55% FTP)` }
             ];
           }
 
           const sumStepDur = scaledSteps.reduce((sum, s) => sum + s.duration, 0);
-          if (sumStepDur !== requestedMins && scaledSteps.length > 0) {
+          if (sumStepDur !== effectiveMins && scaledSteps.length > 0) {
             const lastFillerIdx = [...scaledSteps].reverse().findIndex(s => !isWorkStep(s));
             const idx = lastFillerIdx !== -1 ? scaledSteps.length - 1 - lastFillerIdx : scaledSteps.length - 1;
-            scaledSteps[idx].duration += (requestedMins - sumStepDur);
+            scaledSteps[idx].duration += (effectiveMins - sumStepDur);
             scaledSteps[idx].label = scaledSteps[idx].label.replace(/^\d+m/, `${scaledSteps[idx].duration}m`);
           }
 
           adaptedDays.push({
             ...existingDay,
             day: dayName,
-            focus: syncFocusTitleDuration(existingDay.focus, requestedMins),
-            duration_target: requestedMins,
-            load_target: Math.round((existingDay.load_target || Math.round(oldDur * 0.7)) * (requestedMins / oldDur)),
+            focus: syncFocusTitleDuration(existingDay.focus, effectiveMins),
+            duration_target: effectiveMins,
+            load_target: Math.round((existingDay.load_target || Math.round(oldDur * 0.7)) * (effectiveMins / oldDur)),
             workout_steps: scaledSteps,
             why: existingDay.why || 'Targeted aerobic development and progression.',
             manualOverride: undefined
@@ -1069,7 +1099,7 @@ const App: React.FC = () => {
       if (weeklyBriefingRef.current) {
         const strippedDays = (weeklyBriefingRef.current.days || []).filter(entry => entry !== day);
         const nextBriefing = harmonizeBriefingWithAvailability(
-          normalizeBriefingDays({ ...weeklyBriefingRef.current, days: strippedDays }, nextCtx, trainingModeRef.current, supplementaryDisciplinesRef.current),
+          normalizeBriefingDays({ ...weeklyBriefingRef.current, days: strippedDays }, nextCtx, trainingModeRef.current, supplementaryDisciplinesRef.current, trainingMethodologyRef.current),
           nextCtx,
           ftp || 250
         );
@@ -2242,7 +2272,7 @@ const App: React.FC = () => {
             else localStorage.removeItem('wattson_plan_context');
           }
           const harmonized = harmonizeBriefingWithAvailability(
-            normalizeBriefingDays(parsed, effectivePlanContext, effectiveMode, effectiveSupp),
+            normalizeBriefingDays(parsed, effectivePlanContext, effectiveMode, effectiveSupp, profile.trainingMethodology || trainingMethodologyRef.current),
             effectivePlanContext,
             profile.ftp || ftpRef.current || 250
           );
@@ -2814,7 +2844,8 @@ const App: React.FC = () => {
     mode?: 'power' | 'hr',
     trainingModeArg?: TrainingMode,
     weekIndex?: number,
-    overrideExistingBriefing?: WeeklyBriefing | null
+    overrideExistingBriefing?: WeeklyBriefing | null,
+    overrideMethodology?: TrainingMethodology
   ) => {
     if (!activities || activities.length === 0) return;
     
@@ -2853,6 +2884,7 @@ const App: React.FC = () => {
       const ctxToUse = customPlanContext !== undefined ? customPlanContext : (planContextRef.current || undefined);
       const activeMode = mode || planMode;
       const activeTrainingMode = trainingModeArg || trainingMode;
+      const activeMethodology = overrideMethodology || trainingMethodologyRef.current || trainingMethodology;
       const existingBriefingForPrompt = overrideExistingBriefing !== undefined ? overrideExistingBriefing : weeklyBriefingRef.current;
 
       const data = await getWeeklyBriefing(
@@ -2867,7 +2899,7 @@ const App: React.FC = () => {
         activeMode,
         activeTrainingMode,
         weekIndex,
-        trainingMethodology,
+        activeMethodology,
         existingBriefingForPrompt,
         supplementaryDisciplines,
         (prog) => {
@@ -2999,7 +3031,7 @@ const App: React.FC = () => {
     if (storedAvail || cleanedCtx || weeklyBriefingRef.current) {
       setWeeklyBriefing(prev => {
         const normalizedPrev = prev
-          ? normalizeBriefingDays(prev, cleanedCtx, modeNow, suppNow)
+          ? normalizeBriefingDays(prev, cleanedCtx, modeNow, suppNow, trainingMethodologyRef.current)
           : null;
         const harmonized = harmonizeBriefingWithAvailability(normalizedPrev, cleanedCtx, ftp || 250);
         const prevStr = prev ? JSON.stringify(prev) : '';
@@ -5388,6 +5420,7 @@ const App: React.FC = () => {
             planContext={planContext}
             ftp={ftp}
             trainingMode={trainingMode}
+            trainingMethodology={trainingMethodology}
             supplementaryDisciplines={supplementaryDisciplines}
             currentUser={currentUser}
             handleAddTweakFromApp={handleAddTweakFromApp}
@@ -5892,7 +5925,7 @@ const App: React.FC = () => {
 
                       if (weeklyBriefingRef.current) {
                         const scrubbed = harmonizeBriefingWithAvailability(
-                          normalizeBriefingDays(weeklyBriefingRef.current, nextCtx, trainingMode, next),
+                          normalizeBriefingDays(weeklyBriefingRef.current, nextCtx, trainingMode, next, trainingMethodologyRef.current),
                           nextCtx,
                           ftp || 250
                         );
@@ -6023,11 +6056,17 @@ const App: React.FC = () => {
                               <button
                                 key={m}
                                 onClick={() => {
-                                  setTrainingMethodology(m as TrainingMethodology);
-                                  localStorage.setItem("wattson_training_methodology", m);
+                                  const nextMethod = m as TrainingMethodology;
+                                  trainingMethodologyRef.current = nextMethod;
+                                  setTrainingMethodology(nextMethod);
+                                  localStorage.setItem("wattson_training_methodology", nextMethod);
+                                  localStorage.removeItem("wattson_daily_cache");
+                                  localStorage.removeItem("wattson_saved_weekly_briefing");
+                                  setSuggestion(null);
                                   setGeneratedWeeks([]);
                                   setWeeklyBriefing(null);
-                                  fetchWeeklyBriefingData(undefined, true, undefined, undefined, 1);
+                                  weeklyBriefingRef.current = null;
+                                  fetchWeeklyBriefingData(undefined, true, undefined, undefined, 1, null, nextMethod);
                                 }}
                                 className={`w-full py-2.5 px-3.5 rounded-xl border text-left transition-all active:scale-[0.99] flex items-center justify-between cursor-pointer ${
                                   isSelected

@@ -7,6 +7,7 @@ import {
   WeeklyBriefing,
   DailySuggestion,
   TrainingMode,
+  TrainingMethodology,
   SupplementaryDiscipline
 } from '../types';
 import { streamChatMessage } from '../services/geminiService';
@@ -64,6 +65,7 @@ interface ChatWindowProps {
   isActive?: boolean;
   isKeyboardOpen?: boolean;
   trainingMode?: TrainingMode;
+  trainingMethodology?: TrainingMethodology;
   supplementaryDisciplines?: SupplementaryDiscipline[];
   preferredModel?: string;
 }
@@ -126,6 +128,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
     isActive = false,
     isKeyboardOpen = false,
     trainingMode = 'cycling',
+    trainingMethodology = 'polarized',
     supplementaryDisciplines = [],
     preferredModel = 'auto'
   } = props;
@@ -503,6 +506,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
           ftp: ftp || 250,
           trainingMode,
           supplementaryDisciplines,
+          methodology: trainingMethodology,
           preferredModel
         },
         (chunk) => {

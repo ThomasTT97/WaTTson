@@ -187,16 +187,25 @@ export function isSecondSessionDirective(text?: string | null): boolean {
 export function isNonCyclingFocus(focusOrType?: string | null): boolean {
   const lower = (focusOrType || '').toLowerCase();
   if (!lower) return false;
-  return /(?:gym|strength|weights?|weight\s*training|kettlebell|squat|krachttraining|kracht|core|mobility|yoga|pilates|stretch|stabiliteit|romp|\brun\b|running|\bjog\b|jogging|hardlopen|\blopen\b|trail\s*run|brick|\bswim\b|swimming|\bpool\b|zwemmen|zwem)/i.test(lower);
+  if (/(?:strength\s+endurance|muscular\s+endurance|fatigue\s+resistance)/.test(lower)) {
+    return false;
+  }
+  return /(?:\bgym\b|\bstrength\b|\bweights?\b|\bweight\s*training\b|\bkettlebell\b|\bsquats?\b|\bkrachttraining\b|\bkracht\b|\bcore\b|\bmobility\b|\byoga\b|\bpilates\b|\bstretch(?:ing)?\b|\bstabiliteit\b|\bromp\b|\brun\b|\brunning\b|\bjog\b|\bjogging\b|\bhardlopen\b|\blopen\b|\btrail\s*run\b|\bbrick\b|\bswim\b|\bswimming\b|\bpool\b|\bzwemmen\b|\bzwem\b)/i.test(lower);
 }
 
 export function detectWorkoutFocusType(text?: string | null): WorkoutFocusType | undefined {
   const lower = (text || '').toLowerCase();
   if (!lower) return undefined;
-  if (/(?:\bgym\b|strength|weights?|weight\s*training|resistance|kettlebell|squat|krachttraining|kracht)/.test(lower)) return 'strength';
-  if (/(?:mobility|core\s*(?:&|and)?\s*mobility|\bcore\b|yoga|pilates|stretch(?:ing)?|flexibility|stabiliteit|romp)/.test(lower)) return 'mobility';
-  if (/(?:\brun\b|running|\bjog\b|jogging|hardlopen|\blopen\b|trail\s*run|brick)/.test(lower)) return 'run';
-  if (/(?:\bswim\b|swimming|\bpool\b|zwemmen|\bzwem\b|open\s*water)/.test(lower)) return 'swim';
+  const isStrengthEnduranceCycling = /(?:strength\s+endurance|muscular\s+endurance)/.test(lower);
+  if (
+    !isStrengthEnduranceCycling &&
+    /(?:\bgym\b|\bstrength\b|\bweights?\b|\bweight\s*training\b|\bresistance\s+training\b|\bkettlebell\b|\bsquats?\b|\bkrachttraining\b|\bkracht\b)/.test(lower)
+  ) {
+    return 'strength';
+  }
+  if (/(?:\bmobility\b|\bcore\s*(?:&|and)?\s*mobility\b|\bcore\b|\byoga\b|\bpilates\b|\bstretch(?:ing)?\b|\bflexibility\b|\bstabiliteit\b|\bromp\b)/.test(lower)) return 'mobility';
+  if (/(?:\brun\b|\brunning\b|\bjog\b|\bjogging\b|\bhardlopen\b|\blopen\b|\btrail\s*run\b|\bbrick\b)/.test(lower)) return 'run';
+  if (/(?:\bswim\b|\bswimming\b|\bpool\b|\bzwemmen\b|\bzwem\b|\bopen\s*water\b)/.test(lower)) return 'swim';
   if (/(?:vo2|v02|aerobic\s*capacity|norwegian|30\/30)/.test(lower)) return 'vo2';
   if (/(?:anaerobic|sprint|burst|micro|ronnestad|rønnestad|30\/15|neuromuscular)/.test(lower)) return 'anaerobic';
   if (/(?:threshold|over[\s/-]*under|lthr|lactate|\bftp\b)/.test(lower)) return 'threshold';
@@ -206,6 +215,32 @@ export function detectWorkoutFocusType(text?: string | null): WorkoutFocusType |
   if (/(?:endurance|zone\s*2|\bz2\b|aerobic\s*base|\bbase\b)/.test(lower)) return 'endurance';
   if (/\bintervals?\b/.test(lower)) return 'vo2';
   return undefined;
+}
+
+export const MAX_REALISTIC_STRENGTH_MINS = 75;
+export const DEFAULT_REALISTIC_STRENGTH_MINS = 60;
+export const MAX_REALISTIC_MOBILITY_MINS = 60;
+export const DEFAULT_REALISTIC_MOBILITY_MINS = 45;
+
+/**
+ * Prevents supplementary gym/strength and mobility sessions from being stretched
+ * into unrealistically long blocks (e.g., a 3h gym session from a 3h availability slot).
+ */
+export function clampDurationForWorkoutType(
+  workoutType: WorkoutFocusType | undefined,
+  requestedMins: number
+): number {
+  const safe = Math.max(0, Math.round(requestedMins || 0));
+  if (safe <= 0) return safe;
+  if (workoutType === 'strength') {
+    if (safe > MAX_REALISTIC_STRENGTH_MINS) return DEFAULT_REALISTIC_STRENGTH_MINS;
+    return Math.max(25, safe);
+  }
+  if (workoutType === 'mobility') {
+    if (safe > MAX_REALISTIC_MOBILITY_MINS) return DEFAULT_REALISTIC_MOBILITY_MINS;
+    return Math.max(15, safe);
+  }
+  return safe;
 }
 
 export function isFocusTypeAllowedBySettings(
@@ -264,7 +299,8 @@ export function buildStructuredWorkoutForType(
   why: string;
   workout_steps: { duration: number; target_pct: number; target_watts: number; label: string }[];
 } {
-  const safeMins = Math.max(15, Math.round(durationMins || 60));
+  const rawSafeMins = Math.max(15, Math.round(durationMins || 60));
+  const safeMins = clampDurationForWorkoutType(workoutType, rawSafeMins);
   const ftp = Math.max(50, Math.round(userFtp || 250));
   const durLabel = formatDuration(safeMins);
 
@@ -1275,17 +1311,16 @@ export function harmonizeBriefingWithAvailability(
         });
       } else {
         // Active workout of exact duration requestedMins
-        const requestedMins = rule.preserveDuration
-          ? (existingDay && existingDay.duration_target > 0 ? existingDay.duration_target : rule.durationMins || 60)
-          : rule.durationMins;
-
-        const hadWorkout = existingDay && 
-          existingDay.intensity !== 'Rest' && 
-          !existingDay.focus.toLowerCase().includes('rest') && 
-          (existingDay.duration_target || 0) > 0;
-
         const impliedExistingType = existingDay ? detectWorkoutFocusType(existingDay.focus) : undefined;
         const requiredType = rule.workoutType || impliedExistingType;
+        const rawRequestedMins = rule.preserveDuration
+          ? (existingDay && existingDay.duration_target > 0 ? existingDay.duration_target : rule.durationMins || 60)
+          : rule.durationMins;
+        const requestedMins = clampDurationForWorkoutType(requiredType, rawRequestedMins);
+        const hadWorkout = existingDay &&
+          existingDay.intensity !== 'Rest' &&
+          !existingDay.focus.toLowerCase().includes('rest') &&
+          (existingDay.duration_target || 0) > 0;
         const existingMatchesRequiredType = rule.workoutType
           ? impliedExistingType === rule.workoutType
           : (requiredType ? doesDayMatchWorkoutType(existingDay, requiredType, userFtp) : true);
@@ -1363,12 +1398,13 @@ export function harmonizeBriefingWithAvailability(
           // Build a fresh structured workout matching the requested type (VO2 Max, Threshold, Sweet Spot, Endurance, etc.)
           const targetType: WorkoutFocusType = requiredType || (requestedMins >= 60 ? 'endurance' : 'recovery');
           const built = buildStructuredWorkoutForType(targetType, requestedMins, userFtp);
+          const effectiveMins = clampDurationForWorkoutType(targetType, requestedMins);
 
           dayEntries.push({
             day: dayName,
             focus: built.focus,
             intensity: built.intensity,
-            duration_target: requestedMins,
+            duration_target: effectiveMins,
             load_target: built.load_target,
             why: built.why,
             workout_steps: built.workout_steps
@@ -1376,15 +1412,33 @@ export function harmonizeBriefingWithAvailability(
         }
       }
     } else {
-      // No rule for this day, preserve or provide default 60m ride
+      // No rule for this day, preserve (clamping unrealistic gym/mobility durations) or provide default 60m ride
       if (existingDay) {
-        dayEntries.push({
-          ...existingDay,
-          day: dayName,
-          focus: existingDay.duration_target > 0
-            ? syncFocusTitleDuration(existingDay.focus, existingDay.duration_target)
-            : existingDay.focus
-        });
+        const existingType = detectWorkoutFocusType(existingDay.focus);
+        const clampedMins = existingDay.duration_target > 0
+          ? clampDurationForWorkoutType(existingType, existingDay.duration_target)
+          : existingDay.duration_target;
+        if (existingType && (existingType === 'strength' || existingType === 'mobility') && clampedMins !== existingDay.duration_target) {
+          const built = buildStructuredWorkoutForType(existingType, clampedMins, userFtp);
+          dayEntries.push({
+            ...existingDay,
+            day: dayName,
+            focus: built.focus,
+            intensity: built.intensity,
+            duration_target: clampedMins,
+            load_target: built.load_target,
+            why: existingDay.why || built.why,
+            workout_steps: built.workout_steps
+          });
+        } else {
+          dayEntries.push({
+            ...existingDay,
+            day: dayName,
+            focus: existingDay.duration_target > 0
+              ? syncFocusTitleDuration(existingDay.focus, existingDay.duration_target)
+              : existingDay.focus
+          });
+        }
       } else {
         dayEntries.push({
           day: dayName,
@@ -1422,8 +1476,9 @@ export function harmonizeBriefingWithAvailability(
           });
           return;
         }
-        const extraMins = extraRule.durationMins > 0 ? extraRule.durationMins : 45;
-        const extraType: WorkoutFocusType = extraRule.workoutType || (extraMins >= 60 ? 'endurance' : 'recovery');
+        const rawExtraMins = extraRule.durationMins > 0 ? extraRule.durationMins : 45;
+        const extraType: WorkoutFocusType = extraRule.workoutType || (rawExtraMins >= 60 ? 'endurance' : 'recovery');
+        const extraMins = clampDurationForWorkoutType(extraType, rawExtraMins);
         const matchesExistingExtra = existingExtra &&
           existingExtra.duration_target === extraMins &&
           doesDayMatchWorkoutType(existingExtra, extraType, userFtp);

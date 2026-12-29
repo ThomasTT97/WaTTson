@@ -770,7 +770,12 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
   }
 ];
 
-export const matchWorkoutToLibrary = (focus: string, duration: number, intensity: string): LibraryWorkout | null => {
+export const matchWorkoutToLibrary = (
+  focus: string,
+  duration: number,
+  intensity: string,
+  methodology?: TrainingMethodology
+): LibraryWorkout | null => {
   const normalizedFocus = (focus || '').toLowerCase();
   const normalizedIntensity = (intensity || '').toLowerCase();
 
@@ -801,14 +806,16 @@ export const matchWorkoutToLibrary = (focus: string, duration: number, intensity
   }
 
   // Filter library by sport first
-  let candidates = WORKOUT_LIBRARY.filter(w => w.sport === targetSport);
+  const candidates = WORKOUT_LIBRARY.filter(w => w.sport === targetSport);
 
   // Filter library by closest category
   let candidateCategory: LibraryWorkout['category'][] = [];
   if (normalizedFocus.includes('ftp test') || normalizedFocus.includes('ramp test') || /\b20[- ]?min(?:ute)?\s+test\b/.test(normalizedFocus)) {
     candidateCategory = ['Tests'];
-  } else if (normalizedFocus.includes('vo2') || normalizedFocus.includes('aerobic capacity') || normalizedFocus.includes('norwegian')) {
+  } else if (normalizedFocus.includes('vo2') || normalizedFocus.includes('aerobic capacity') || normalizedFocus.includes('30/30')) {
     candidateCategory = ['VO2 Max'];
+  } else if (normalizedFocus.includes('norwegian')) {
+    candidateCategory = ['Threshold', 'VO2 Max'];
   } else if (normalizedFocus.includes('sprint') || normalizedFocus.includes('anaerobic') || normalizedFocus.includes('burst') || normalizedFocus.includes('micro') || normalizedFocus.includes('ronnestad')) {
     candidateCategory = ['Anaerobic', 'VO2 Max'];
   } else if (normalizedFocus.includes('threshold') || normalizedFocus.includes('under') || normalizedFocus.includes('lthr')) {
@@ -821,7 +828,7 @@ export const matchWorkoutToLibrary = (focus: string, duration: number, intensity
     candidateCategory = ['Endurance'];
   }
 
-  // Fallback to intensity mapping if category didn't narrow it down perfectly
+  // Narrow by category first
   let filteredCandidates = candidates.filter(w => candidateCategory.includes(w.category));
   if (filteredCandidates.length === 0) {
     if (normalizedIntensity === 'hard') {
@@ -835,6 +842,17 @@ export const matchWorkoutToLibrary = (focus: string, duration: number, intensity
 
   if (filteredCandidates.length === 0) {
     filteredCandidates = candidates;
+  }
+
+  // Prefer workouts tagged for the user's selected methodology
+  if (methodology) {
+    const methodologyMatches = filteredCandidates.filter(w => w.methodologies.includes(methodology));
+    if (methodologyMatches.length > 0) {
+      filteredCandidates = methodologyMatches;
+    } else if (targetSport === 'Cycling' && candidateCategory.some(c => c === 'Tempo/Sweet Spot' || c === 'Threshold' || c === 'Anaerobic')) {
+      // Avoid forcing an off-methodology structured cycling workout from the library
+      return null;
+    }
   }
 
   if (filteredCandidates.length === 0) return null;

@@ -90,6 +90,7 @@ export interface ChatMessageParams {
   ftp?: number;
   trainingMode?: TrainingMode;
   supplementaryDisciplines?: SupplementaryDiscipline[];
+  methodology?: TrainingMethodology;
 }
 
 interface UserProfileParams {
@@ -167,11 +168,17 @@ export const getDailySuggestionPrompt = (p: DailySuggestionParams): string => {
   const isHrBased = p.hasPowerOnMostRides === false;
 
   const methodologyText = p.methodology === 'polarized'
-    ? `METHODOLOGY REQUIREMENT: POLARIZED TRAINING MODEL. Scientific rationale: Separates low-intensity (Zone 1/2) and high-intensity (VO2max/hard anaerobic) sessions to maximize aerobic adaptation while minimizing plateauing from middle-intensity (Zone 3/4) "gray zone" training. Prioritize ~80% easy volume and ~20% hard intervals.`
+    ? `STRICT METHODOLOGY REQUIREMENT: POLARIZED TRAINING MODEL (80/20).
+       - Keep ~80% of sessions Easy (Zone 1/2 Endurance or Recovery) and ~20% Hard (Zone 5+ VO2 Max 4x4m, 30/30s, Anaerobic 30/15s, or 6x1m repeats).
+       - STRICTLY AVOID middle "gray zone" workouts (Tempo / Sweet Spot / Zone 3-4 sustained rides) unless explicitly requested by the athlete.`
     : p.methodology === 'pyramidal'
-    ? `METHODOLOGY REQUIREMENT: PYRAMIDAL TRAINING MODEL. Scientific rationale: Builds a broad aerobic base through high-volume Zone 1/2, supported by a moderate volume of higher-intensity (Threshold/Sweetspot) work, with the smallest proportion dedicated to maximal VO2max bursts. This mimics the physiological demands of long-distance cycling events.`
+    ? `STRICT METHODOLOGY REQUIREMENT: PYRAMIDAL TRAINING MODEL.
+       - Largest share in Zone 1/2 Endurance, moderate share in Tempo / Sweet Spot / Threshold (2x15m, 3x12m, Over-Unders, 2x20m), and smallest share in VO2 Max (4x4m, 30/30s).
+       - Avoid pure Anaerobic sprint bursts unless explicitly requested.`
     : p.methodology === 'norwegian'
-    ? `METHODOLOGY REQUIREMENT: NORWEGIAN MODEL. Scientific rationale: Based on "Double Threshold" concepts—utilizing controlled sub-threshold efforts (Sweetspot/Threshold) to drive mitochondrial density improvements, paired with high-volume Zone 2 base to enhance fat oxidation and capillary density, enabling higher threshold power.`
+    ? `STRICT METHODOLOGY REQUIREMENT: NORWEGIAN MODEL (Sub-Threshold / Controlled Threshold).
+       - Pair Zone 2 Endurance volume with controlled Sub-Threshold / Threshold / Sweet Spot intervals (e.g., 4x8m Sub-Threshold, 2x20m Threshold, 3x12m Sweet Spot).
+       - Keep intensity strictly controlled below anaerobic red-line — AVOID spiky Over-Unders or pure Anaerobic sprint bursts unless explicitly requested.`
     : ``;
 
   const ftpText = p.ftp 
@@ -243,9 +250,13 @@ export const getDailySuggestionPrompt = (p: DailySuggestionParams): string => {
     3. Estimate "tss" (Training Stress Score) as a number for each workout.
     4. WORKOUT DURATION GUIDELINES:
        - Default daily workouts MUST be realistic training sessions between 45 and 90 minutes.
+       - GYM / STRENGTH & MOBILITY REALISM: Gym / Strength sessions MUST ALWAYS be 30–60 minutes (max 75 minutes). Core & Mobility sessions MUST be 20–45 minutes (max 60 minutes). NEVER recommend a 2-hour or 3-hour gym session.
        - NEVER suggest a 3-hour or 4-hour (240m) ride as a standard daily suggestion unless the user explicitly requested ultra-endurance volume in their goal or custom directives.
        - "duration_minutes" MUST be in MINUTES.
        - MANDATORY: ALWAYS round the total workout "duration_minutes" to the nearest 15-minute block (e.g., 45, 60, 75, 90, 105, 120).
+    4b. WORKOUT VARIETY (DO NOT DEFAULT TO ENDURANCE EVERY DAY):
+       - Review the 14-day history carefully: if the athlete's recent rides were mostly Zone 2 / Endurance or rest days, prescribe a purposeful structured quality session that STRICTLY MATCHES the selected methodology (${p.methodology === 'polarized' ? 'VO2 Max 4x4m, 30/30s, or Anaerobic 30/15s — NOT Sweet Spot/Tempo' : p.methodology === 'norwegian' ? 'Sub-Threshold 4x8m, Threshold 2x20m, or Sweet Spot 3x12m' : 'Sweet Spot, Tempo, Threshold Over-Unders, or VO2 Max'}) rather than repeating another Endurance ride.
+       - Make the primary and alternative options meaningfully different workout types while both honoring the ${p.methodology || 'selected'} methodology.
     5. NO CONSECUTIVE RECOVERY RIDES OR CONSECUTIVE REST DAYS:
        - Never suggest 2 recovery rides or active recovery sessions in a row.
        - NO UNREQUESTED CONSECUTIVE REST DAYS: If yesterday was already a Rest Day (0 TSS / no activity logged), do NOT recommend another Rest Day today unless the athlete has explicitly requested it or Form (TSB) is in severe overreaching (< -30). If fatigue is still elevated from a prior weekend block, suggest a 30-45 min Zone 1 Active Recovery spin or an easy 45-60 min Zone 2 Aerobic Endurance ride to maintain neuromuscular tone, promote circulation, and prevent sluggish legs.
@@ -264,11 +275,17 @@ export const getWeeklyBriefingPrompt = (p: WeeklyBriefingParams): string => {
   const isHrBased = p.hasPowerOnMostRides === false;
 
   const methodologyText = p.methodology === 'polarized'
-    ? `METHODOLOGY REQUIREMENT: POLARIZED TRAINING MODEL. Prioritize ~80% Zone 1/2 low-intensity volume and ~20% high-intensity (VO2max / hard intervals). Avoid middle Zone 3/4 threshold unless specified.`
+    ? `STRICT METHODOLOGY REQUIREMENT: POLARIZED TRAINING MODEL (80/20).
+       - Allocate ~80% of weekly volume to Zone 1/2 Easy / Endurance / Recovery and ~20% to Hard Zone 5+ sessions (EXACTLY 1–2 distinct VO2 Max or Anaerobic sessions per week, e.g., VO2 Max 4x4m, 30/30s, Anaerobic 30/15s, spaced apart by easy/rest days).
+       - STRICTLY DO NOT schedule Sweet Spot or Zone 3 Tempo gray-zone workouts unless explicitly requested in CUSTOM DIRECTIVES.`
     : p.methodology === 'pyramidal'
-    ? `METHODOLOGY REQUIREMENT: PYRAMIDAL TRAINING MODEL. Structure volume pyramid: largest in Zone 1/2, moderate in Tempo/Sweetspot/Threshold, smallest in VO2max.`
+    ? `STRICT METHODOLOGY REQUIREMENT: PYRAMIDAL TRAINING MODEL.
+       - Structure the weekly pyramid: largest volume in Zone 1/2 Endurance, moderate volume in Tempo / Sweet Spot / Threshold (2–3 sessions per week such as Sweet Spot 2x15m / 3x12m, Threshold Over-Unders 3x9m, Threshold 2x20m), and smallest share in VO2 Max (0–1 session).
+       - Do NOT schedule pure Anaerobic sprint sessions unless explicitly requested.`
     : p.methodology === 'norwegian'
-    ? `METHODOLOGY REQUIREMENT: NORWEGIAN MODEL (Double Threshold). Emphasize sub-threshold controlled interval work (Sweetspot/Threshold) with strict lactate control paired with heavy Zone 2 base.`
+    ? `STRICT METHODOLOGY REQUIREMENT: NORWEGIAN MODEL (Double/Controlled Sub-Threshold).
+       - Pair Zone 2 Endurance volume with 2–3 controlled sub-threshold / threshold sessions per week (e.g., Norwegian Sub-Threshold 4x8m, Threshold 2x20m, Sweet Spot 3x12m, Threshold Foundation 1h30) at controlled intensity just below FTP/LT2.
+       - AVOID spiky Over-Unders and pure Anaerobic sprint sessions unless explicitly requested.`
     : ``;
 
   const directiveContext = p.planContext && p.planContext.trim() 
@@ -382,14 +399,22 @@ export const getWeeklyBriefingPrompt = (p: WeeklyBriefingParams): string => {
     7. REALISTIC WORKOUT DURATION & PERIODIZATION RULES:
        - MANDATORY OVERRIDE FOR CUSTOM AVAILABILITIES: If CUSTOM DIRECTIVES specifies an adjusted weekly schedule or daily duration/rest limits (e.g., "Adjusted weekly schedule: MON: 1h, TUE: 1h, WED: 2h, THU: Rest..."):
          THE USER'S AVAILABILITY OVERRIDES ALL DEFAULT DURATION, WEEKDAY/WEEKEND, AND REST RULES — INCLUDING DAY 1 (TODAY)!
-         You MUST strictly set EVERY specified day (starting with Day 1 = Today) to EXACTLY the requested duration and Rest status:
+         You MUST strictly set EVERY specified day (starting with Day 1 / Today) to EXACTLY the requested duration and Rest status:
          * If a day (including Day 1 / Today) is set to "Rest", it MUST be a Rest Day with duration_target: 0 and intensity: "Rest". DO NOT schedule a workout on that day, even if yesterday was also a Rest Day!
-         * If a day (including Day 1 / Today) is set to a duration (e.g. 1h = 60m, 2h = 120m, 3h = 180m, 45m), duration_target MUST match that exact duration in minutes.
+         * If a day (including Day 1 / Today) is set to a duration (e.g. 1h = 60m, 2h = 120m, 3h = 180m, 45m), duration_target MUST match that exact duration in minutes for cycling/endurance sessions.
+       - GYM / STRENGTH & MOBILITY REALISM (HARD CAP):
+         * Gym / Strength sessions MUST ALWAYS be 30–60 minutes (max 75 minutes). Core & Mobility sessions MUST be 20–45 minutes (max 60 minutes).
+         * NEVER schedule a 2-hour or 3-hour Gym / Strength session — even if a day has 2h or 3h availability! Use long (2h–3h+) slots for Endurance rides or brick/aerobic sessions, and put Gym / Strength on shorter (45m–60m) days (or cap the gym duration at 45–60m).
        - "duration_target" MUST be specified in MINUTES (e.g., 45, 60, 75, 90, 120).
        - When no custom availability is specified: Weekday workouts (Monday through Friday) MUST be 45 to 90 minutes (standard: 45m, 60m, 75m, max 90m; max 120m for an exceptional mid-week long ride).
        - When no custom availability is specified: Long endurance rides (>120 minutes / 2h - 3.5h, max 240m) are reserved EXCLUSIVELY for ONE weekend day (Saturday or Sunday), and NEVER scheduled on weekdays or on consecutive days!
        - NEVER schedule 4-hour (240 min) or >2.5-hour rides for the upcoming 2 days on regular weekdays unless explicitly requested by the user.
        - NEVER schedule back-to-back 4-hour (240m) rides on consecutive days.
+       - WEEKLY WORKOUT VARIETY (STRICTLY ALIGNED TO ${(p.methodology || 'polarized').toUpperCase()}):
+         * Never fill the entire week with plain Endurance rides.
+         * If Polarized: include 2 distinct high-intensity sessions (VO2 Max / Anaerobic) spaced apart + Easy/Endurance rides (NO Sweet Spot or Tempo).
+         * If Pyramidal: include 2–3 Tempo / Sweet Spot / Threshold sessions (+ optional 1 VO2 Max) balanced with Endurance.
+         * If Norwegian: include 2–3 controlled Sub-Threshold / Threshold / Sweet Spot sessions (e.g., 4x8m, 2x20m) balanced with Endurance.
     8. NO CONSECUTIVE RECOVERY RIDES OR CONSECUTIVE REST DAYS:
        - Never schedule 2 recovery rides or active recovery sessions in a row on consecutive days. Having 2 recovery rides after each other makes no training sense. If an athlete needs recovery, pair a single active recovery day with an easy Zone 2 Endurance Ride or a full Rest Day on the following day.
        - NO UNREQUESTED CONSECUTIVE REST DAYS: Never schedule two complete Rest Days in a row (0 TSS on consecutive days) UNLESS explicitly requested by the user in custom availability/directives or if Form (TSB) is in severe overreaching (< -30). If yesterday was already a Rest Day (0 TSS / no activity logged in history) AND Today is NOT set to Rest in custom availability/directives, Day 1 (Today) MUST NOT be a Rest Day — schedule a short 30-45m Zone 1 Active Recovery spin or an easy 45-60m Zone 2 Aerobic Endurance ride.
@@ -455,6 +480,7 @@ export const getChatMessagePrompt = (p: ChatMessageParams): string => {
     ATHLETE LOAD, READINESS, DISCIPLINE & TARGET AMBITION:
     ========================================================
     Primary Discipline: ${(p.trainingMode || 'cycling').toUpperCase()}.
+    Selected Training Methodology: ${(p.methodology || 'polarized').toUpperCase()} (${p.methodology === 'pyramidal' ? 'broad Zone 1/2 base, moderate Tempo/Sweet Spot/Threshold, small VO2 Max share' : p.methodology === 'norwegian' ? 'high-volume Zone 2 paired with controlled Sub-Threshold/Threshold e.g. 4x8m, 2x20m; avoid anaerobic spikes' : '80/20 Polarized: easy Zone 1/2 + hard VO2 Max/Anaerobic; avoid middle gray-zone Sweet Spot/Tempo'}).
     Enabled Supplementary Cross-Training: ${(p.supplementaryDisciplines && p.supplementaryDisciplines.length > 0) ? p.supplementaryDisciplines.map(d => d === 'strength' ? 'Gym / Strength' : d === 'mobility' ? 'Core & Mobility' : d).join(', ') : 'None'}.
     Excluded Cross-Training (NOT enabled in settings — NEVER proactively recommend these): ${(() => {
       const possible: SupplementaryDiscipline[] = p.trainingMode === 'triathlon'

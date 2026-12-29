@@ -203,6 +203,7 @@ import {
   isNonCyclingFocus,
   isFocusTypeAllowedBySettings,
   syncFocusTitleDuration,
+  clampDurationForWorkoutType,
   WorkoutFocusType
 } from "./directiveService";
 
@@ -977,7 +978,7 @@ export const getDailySuggestion = async (
   const targetRule = targetSchedMap ? (targetSchedMap.byDate[targetStr] || targetSchedMap.byWeekday[targetDayShort] || null) : null;
   const schedKeySuffix = targetRule ? (targetRule.isRest ? 'rest' : `${targetRule.durationMins}m`) : 'auto';
   const suppKeySuffix = supplementaryDisciplines.length > 0 ? [...supplementaryDisciplines].sort().join(',') : 'none';
-  const cacheKey = `wattson_suggestion_${targetStr}_${userGoal || 'default'}_${methodology || 'polarized'}_${trainingMode}_${suppKeySuffix}_${schedKeySuffix}`;
+  const cacheKey = `wattson_suggestion_v3_${targetStr}_${userGoal || 'default'}_${methodology || 'polarized'}_${trainingMode}_${suppKeySuffix}_${schedKeySuffix}`;
   const cached = getCache(cacheKey);
   if (cached) return cached;
 
@@ -1101,7 +1102,12 @@ export const getDailySuggestion = async (
 
   if (result) {
     if (result.primary && result.primary.intensity !== 'Rest') {
-      const matched = matchWorkoutToLibrary(result.primary.title || result.primary.description || '', result.primary.duration_minutes || 45, result.primary.intensity || 'Medium');
+      const matched = matchWorkoutToLibrary(
+        result.primary.title || result.primary.description || '',
+        result.primary.duration_minutes || 45,
+        result.primary.intensity || 'Medium',
+        methodology
+      );
       if (matched) {
         const matchedDuration = matched.duration_minutes || 60;
         const targetDuration = roundTo15(result.primary.duration_minutes || matchedDuration);
@@ -1153,7 +1159,12 @@ export const getDailySuggestion = async (
     }
 
     if (result.alternative && result.alternative.intensity !== 'Rest') {
-      const matched = matchWorkoutToLibrary(result.alternative.title || result.alternative.description || '', result.alternative.duration_minutes || 45, result.alternative.intensity || 'Medium');
+      const matched = matchWorkoutToLibrary(
+        result.alternative.title || result.alternative.description || '',
+        result.alternative.duration_minutes || 45,
+        result.alternative.intensity || 'Medium',
+        methodology
+      );
       if (matched) {
         const matchedDuration = matched.duration_minutes || 60;
         const targetDuration = roundTo15(result.alternative.duration_minutes || matchedDuration);
@@ -1221,21 +1232,32 @@ export const getDailySuggestion = async (
             workout_steps: []
           };
         } else if (customSchedRule.durationMins > 0 || customSchedRule.preserveDuration) {
-          const dur = customSchedRule.preserveDuration
+          const currentType = detectWorkoutFocusType(result.primary.title);
+          const rawDur = customSchedRule.preserveDuration
             ? (result.primary.duration_minutes || customSchedRule.durationMins || 60)
             : customSchedRule.durationMins;
+          const targetTypeCandidate: WorkoutFocusType | undefined = customSchedRule.workoutType || currentType;
+          const dur = clampDurationForWorkoutType(targetTypeCandidate, rawDur);
           const isCurrentlyRest = result.primary.intensity === 'Rest' || (result.primary.title || '').toLowerCase().includes('rest');
-          const currentType = detectWorkoutFocusType(result.primary.title);
           const typeMismatch = Boolean(customSchedRule.workoutType && currentType !== customSchedRule.workoutType);
           if (isCurrentlyRest || typeMismatch || Math.abs((result.primary.duration_minutes || 0) - dur) > 0) {
-            const targetType: WorkoutFocusType = customSchedRule.workoutType || currentType || (dur >= 60 ? 'endurance' : 'recovery');
+            const primInt = (result.primary.intensity || '').toLowerCase();
+            const activeMeth: TrainingMethodology = methodology || 'polarized';
+            const intensityFallback: WorkoutFocusType =
+              primInt === 'high' || primInt === 'hard'
+                ? (activeMeth === 'norwegian' ? 'threshold' : 'vo2')
+                : primInt === 'moderate' || primInt === 'medium'
+                  ? (activeMeth === 'polarized' ? 'endurance' : activeMeth === 'norwegian' ? 'threshold' : 'sweetspot')
+                  : (dur >= 60 ? 'endurance' : 'recovery');
+            const targetType: WorkoutFocusType = targetTypeCandidate || intensityFallback;
             const built = buildStructuredWorkoutForType(targetType, dur, ftp || 250);
+            const effectiveDur = clampDurationForWorkoutType(targetType, dur);
             const mappedInt: 'Low' | 'Moderate' | 'High' = built.intensity === 'Easy' ? 'Low' : built.intensity === 'Hard' ? 'High' : 'Moderate';
             result.primary = {
               title: built.focus,
               description: built.why,
               intensity: mappedInt,
-              duration_minutes: dur,
+              duration_minutes: effectiveDur,
               type: targetType === 'endurance' || targetType === 'recovery' ? 'endurance' : 'intervals',
               tss: built.load_target,
               workout_steps: built.workout_steps
@@ -1245,10 +1267,34 @@ export const getDailySuggestion = async (
       }
     } catch {}
 
+    // Cap unrealistic Gym / Strength or Core & Mobility durations even without a schedule rule
+    const clampSuggestionOptionDuration = (opt: any) => {
+      if (!opt || opt.intensity === 'Rest') return opt;
+      const optType = detectWorkoutFocusType(opt.title || '');
+      if (optType === 'strength' || optType === 'mobility') {
+        const rawDur = opt.duration_minutes || 60;
+        const clamped = clampDurationForWorkoutType(optType, rawDur);
+        if (clamped !== rawDur) {
+          const built = buildStructuredWorkoutForType(optType, clamped, ftp || 250);
+          const mappedInt: 'Low' | 'Moderate' | 'High' = built.intensity === 'Easy' ? 'Low' : built.intensity === 'Hard' ? 'High' : 'Moderate';
+          return {
+            ...opt,
+            title: built.focus,
+            description: opt.description || built.why,
+            intensity: mappedInt,
+            duration_minutes: clamped,
+            tss: built.load_target,
+            workout_steps: built.workout_steps
+          };
+        }
+      }
+      return opt;
+    };
+
     // Enforce discipline settings: never return gym/strength or other disabled disciplines unless explicitly requested
     const scrubSuggestionOption = (opt: any, explicitRuleType?: WorkoutFocusType) => {
       if (!opt || opt.intensity === 'Rest') return opt;
-      const optType = detectWorkoutFocusType(`${opt.title || ''} ${opt.description || ''}`);
+      const optType = detectWorkoutFocusType(opt.title || '');
       if (optType && explicitRuleType !== optType && !isFocusTypeAllowedBySettings(optType, trainingMode, supplementaryDisciplines)) {
         const dur = opt.duration_minutes || 60;
         const primaryType: WorkoutFocusType = trainingMode === 'running' ? 'run' : (dur >= 60 ? 'endurance' : 'recovery');
@@ -1271,10 +1317,10 @@ export const getDailySuggestion = async (
       const schedMapCheck = parseDetailedScheduleFromDirective(storedPlanCtx);
       const ruleCheck = schedMapCheck ? (schedMapCheck.byDate[targetStr] || schedMapCheck.byWeekday[targetDayShort] || null) : null;
       if (result.primary) {
-        result.primary = scrubSuggestionOption(result.primary, ruleCheck?.workoutType);
+        result.primary = clampSuggestionOptionDuration(scrubSuggestionOption(result.primary, ruleCheck?.workoutType));
       }
       if (result.alternative) {
-        result.alternative = scrubSuggestionOption(result.alternative);
+        result.alternative = clampSuggestionOptionDuration(scrubSuggestionOption(result.alternative));
       }
     } catch {}
   }
@@ -1287,9 +1333,16 @@ export const normalizeBriefingDays = (
   briefing: WeeklyBriefing,
   planContext?: string | null,
   trainingMode: TrainingMode = 'cycling',
-  supplementaryDisciplines: SupplementaryDiscipline[] = []
+  supplementaryDisciplines: SupplementaryDiscipline[] = [],
+  methodology?: TrainingMethodology
 ): WeeklyBriefing => {
   if (!briefing || !briefing.days) return briefing;
+
+  const activeMethodology: TrainingMethodology =
+    methodology ||
+    (typeof window !== 'undefined'
+      ? ((localStorage.getItem('wattson_training_methodology') as TrainingMethodology) || 'polarized')
+      : 'polarized');
 
   let ftp = briefing.ftp;
   if (!ftp && typeof window !== 'undefined') {
@@ -1437,6 +1490,11 @@ export const normalizeBriefingDays = (
       }
     }
 
+    if (!isRest) {
+      const detectedForCap = customRule?.workoutType || detectWorkoutFocusType(workoutFocus);
+      targetDuration = clampDurationForWorkoutType(detectedForCap, targetDuration);
+    }
+
     let currentDay = {
       ...day,
       focus: workoutFocus,
@@ -1468,7 +1526,10 @@ export const normalizeBriefingDays = (
       const isNonCycling = isNonCyclingFocus(currentDay.focus) || requestedType === 'strength' || requestedType === 'mobility' || requestedType === 'run' || requestedType === 'swim';
 
       if (isNonCycling) {
-        if (currentDay.workout_steps && currentDay.workout_steps.length > 0 && (!customRule?.workoutType || detectWorkoutFocusType(currentDay.focus) === customRule.workoutType)) {
+        const cappedNonCyclingMins = clampDurationForWorkoutType(requestedType, targetDuration);
+        const existingStepSum = (currentDay.workout_steps || []).reduce((sum, s) => sum + (s.duration || 0), 0);
+        const stepsMatchCap = existingStepSum > 0 && Math.abs(existingStepSum - cappedNonCyclingMins) <= 5;
+        if (currentDay.workout_steps && currentDay.workout_steps.length > 0 && stepsMatchCap && (!customRule?.workoutType || detectWorkoutFocusType(currentDay.focus) === customRule.workoutType)) {
           const cleanSteps = currentDay.workout_steps.map(s => ({
             ...s,
             target_watts: 0,
@@ -1476,6 +1537,8 @@ export const normalizeBriefingDays = (
           }));
           return {
             ...currentDay,
+            duration_target: cappedNonCyclingMins,
+            focus: syncFocusTitleDuration(currentDay.focus, cappedNonCyclingMins),
             workout_steps: cleanSteps
           };
         }
@@ -1483,21 +1546,22 @@ export const normalizeBriefingDays = (
           requestedType === 'strength' || requestedType === 'mobility' || requestedType === 'run' || requestedType === 'swim'
             ? requestedType
             : (trainingMode === 'running' ? 'run' : 'endurance');
-        const built = buildStructuredWorkoutForType(fallbackNonCycling, targetDuration, ftp);
+        const built = buildStructuredWorkoutForType(fallbackNonCycling, cappedNonCyclingMins, ftp);
+        const finalNonCyclingMins = clampDurationForWorkoutType(fallbackNonCycling, cappedNonCyclingMins);
         return {
           ...currentDay,
           focus: currentDay.focus && detectWorkoutFocusType(currentDay.focus) === fallbackNonCycling
-            ? syncFocusTitleDuration(currentDay.focus, targetDuration)
+            ? syncFocusTitleDuration(currentDay.focus, finalNonCyclingMins)
             : built.focus,
           intensity: built.intensity,
           workout_steps: built.workout_steps,
-          duration_target: targetDuration,
-          load_target: currentDay.load_target || built.load_target,
+          duration_target: finalNonCyclingMins,
+          load_target: built.load_target,
           why: currentDay.why || built.why
         };
       }
 
-      const matched = matchWorkoutToLibrary(currentDay.focus || '', targetDuration, currentDay.intensity || 'Medium');
+      const matched = matchWorkoutToLibrary(currentDay.focus || '', targetDuration, currentDay.intensity || 'Medium', activeMethodology);
       const matchedType = matched ? detectWorkoutFocusType(`${matched.category} ${matched.title}`) : undefined;
       const matchedCompatible = matched && (!requestedType || !matchedType || requestedType === matchedType);
 
@@ -1558,10 +1622,18 @@ export const normalizeBriefingDays = (
           why: `${matched.category} focus: ${matched.description}`
         };
       } else {
-        // Fallback: Generate structured steps matching the requested focus/intensity (VO2 Max, Threshold, Sweet Spot, Endurance, etc.)
+        // Fallback: Generate structured steps matching the requested focus/intensity AND selected methodology
+        const methMediumFallback: WorkoutFocusType =
+          activeMethodology === 'polarized'
+            ? 'endurance'
+            : activeMethodology === 'norwegian'
+              ? 'threshold'
+              : 'sweetspot';
+        const methHardFallback: WorkoutFocusType =
+          activeMethodology === 'norwegian' ? 'threshold' : 'vo2';
         const fallbackType: WorkoutFocusType =
           requestedType ||
-          (currentIntensity === 'Hard' ? 'vo2' : currentIntensity === 'Medium' ? 'endurance' : (targetDuration >= 60 ? 'endurance' : 'recovery'));
+          (currentIntensity === 'Hard' ? methHardFallback : currentIntensity === 'Medium' ? methMediumFallback : (targetDuration >= 60 ? 'endurance' : 'recovery'));
         const built = buildStructuredWorkoutForType(fallbackType, targetDuration, ftp);
 
         return {
@@ -1644,8 +1716,8 @@ export const normalizeBriefingDays = (
     if (isCurrentLong && isNextLong) {
       // Scale down the second day (or non-weekend day) to a balanced 60-75 min session
       const targetMins = 60;
-      const matched = matchWorkoutToLibrary(next.focus || 'Zone 2 Endurance', targetMins, next.intensity || 'Easy') 
-        || matchWorkoutToLibrary('Aerobic Foundation', targetMins, 'Easy');
+      const matched = matchWorkoutToLibrary(next.focus || 'Zone 2 Endurance', targetMins, next.intensity || 'Easy', activeMethodology)
+        || matchWorkoutToLibrary('Aerobic Foundation', targetMins, 'Easy', activeMethodology);
       
       if (matched) {
         normalizedDays[i + 1] = {
@@ -1757,7 +1829,8 @@ export const normalizeBriefingDays = (
         continue;
       }
       // Convert the second recovery ride into an Aerobic Zone 2 Endurance Ride
-      const matchedEndurance = matchWorkoutToLibrary('Zone 2 Endurance', 60, 'Easy') || matchWorkoutToLibrary('Aerobic Foundation', 60, 'Easy');
+      const matchedEndurance = matchWorkoutToLibrary('Zone 2 Endurance', 60, 'Easy', activeMethodology)
+        || matchWorkoutToLibrary('Aerobic Foundation', 60, 'Easy', activeMethodology);
       if (matchedEndurance) {
         normalizedDays[i + 1] = {
           ...next,
@@ -1781,6 +1854,100 @@ export const normalizeBriefingDays = (
           duration_target: 60,
           load_target: 45,
           why: 'Aerobic endurance base development'
+        };
+      }
+    }
+  }
+
+  // Pass 3: Strictly align unrequested cycling sessions with the selected training methodology
+  // (Never overrides manual user edits or explicit workout directives from chat)
+  const isProtectedDay = (d: WeeklyBriefing['days'][0], idx: number) => {
+    const r = resolveRuleForDay(d.day, idx);
+    return Boolean(d.manualOverride || d.isAdditionalSession || r?.workoutType);
+  };
+  const highIntensityCount = normalizedDays.filter((d, idx) => {
+    if (d.intensity === 'Rest' || isNonCyclingFocus(d.focus)) return false;
+    const t = detectWorkoutFocusType(d.focus);
+    return t === 'vo2' || t === 'anaerobic' || (t === 'threshold' && activeMethodology === 'norwegian');
+  }).length;
+  let promotedHighInt = highIntensityCount;
+
+  for (let i = 0; i < normalizedDays.length; i++) {
+    const d = normalizedDays[i];
+    if (!d || d.intensity === 'Rest' || (d.duration_target || 0) <= 0) continue;
+    if (isProtectedDay(d, i) || isNonCyclingFocus(d.focus)) continue;
+    const fLower = (d.focus || '').toLowerCase();
+    if (fLower.includes('commute') || fLower.includes('ftp test') || fLower.includes('ramp test')) continue;
+
+    const detectedType = detectWorkoutFocusType(d.focus);
+    const dur = d.duration_target || 60;
+    let targetReplacement: WorkoutFocusType | null = null;
+
+    if (activeMethodology === 'polarized') {
+      // Polarized avoids middle gray-zone (Sweet Spot / Tempo / sustained Threshold)
+      if (detectedType === 'sweetspot' || detectedType === 'tempo' || detectedType === 'threshold') {
+        if (promotedHighInt < 2 && dur <= 90) {
+          targetReplacement = 'vo2';
+          promotedHighInt += 1;
+        } else {
+          targetReplacement = 'endurance';
+        }
+      }
+    } else if (activeMethodology === 'norwegian') {
+      // Norwegian avoids spiky anaerobic bursts / over-unders in favor of controlled sub-threshold
+      if (detectedType === 'anaerobic' || fLower.includes('over-under') || fLower.includes('over/under')) {
+        targetReplacement = 'threshold';
+      }
+    } else if (activeMethodology === 'pyramidal') {
+      // Pyramidal avoids pure anaerobic sprint sessions in favor of threshold / VO2
+      if (detectedType === 'anaerobic') {
+        targetReplacement = 'threshold';
+      }
+    }
+
+    if (targetReplacement) {
+      const libMatch = matchWorkoutToLibrary(
+        targetReplacement === 'threshold' && activeMethodology === 'norwegian' ? 'Norwegian Sub-Threshold' : targetReplacement,
+        dur,
+        targetReplacement === 'endurance' ? 'Easy' : targetReplacement === 'vo2' ? 'Hard' : 'Medium',
+        activeMethodology
+      );
+      if (libMatch) {
+        const matchedDuration = libMatch.duration_minutes || dur;
+        const scale = dur / matchedDuration;
+        const scaledSteps = libMatch.workout_steps.map(step => {
+          const stepDur = Math.max(1, Math.round(step.duration * scale));
+          return {
+            duration: stepDur,
+            target_pct: step.target_pct,
+            target_watts: Math.round(step.target_pct * ftp),
+            label: `${stepDur}m ${step.label} (${Math.round(step.target_pct * 100)}% FTP)`
+          };
+        });
+        const totalDur = scaledSteps.reduce((s, st) => s + st.duration, 0);
+        if (totalDur !== dur && scaledSteps.length > 0) {
+          scaledSteps[scaledSteps.length - 1].duration = Math.max(1, scaledSteps[scaledSteps.length - 1].duration + (dur - totalDur));
+          scaledSteps[scaledSteps.length - 1].label = scaledSteps[scaledSteps.length - 1].label.replace(/^\d+m/, `${scaledSteps[scaledSteps.length - 1].duration}m`);
+        }
+        normalizedDays[i] = {
+          ...d,
+          focus: syncFocusTitleDuration(libMatch.title, dur),
+          intensity: libMatch.intensity,
+          duration_target: dur,
+          load_target: libMatch.tss ? Math.round(libMatch.tss * scale) : Math.round(dur * 0.78),
+          workout_steps: scaledSteps,
+          why: `${activeMethodology.charAt(0).toUpperCase() + activeMethodology.slice(1)} alignment: ${libMatch.description}`
+        };
+      } else {
+        const built = buildStructuredWorkoutForType(targetReplacement, dur, ftp);
+        normalizedDays[i] = {
+          ...d,
+          focus: built.focus,
+          intensity: built.intensity,
+          duration_target: dur,
+          load_target: built.load_target,
+          workout_steps: built.workout_steps,
+          why: `${activeMethodology.charAt(0).toUpperCase() + activeMethodology.slice(1)} alignment: ${built.why}`
         };
       }
     }
@@ -1850,12 +2017,12 @@ export const getWeeklyBriefing = async (
   };
 
   const suppHash = supplementaryDisciplines.length > 0 ? [...supplementaryDisciplines].sort().join(',') : 'none';
-  const cacheKey = `wattson_weekly_v4_${todayStr}_${userGoal || 'default'}_${planMode}_${trainingMode}_${suppHash}_${methodology || 'polarized'}_${weekIndex || 'all'}_${contextHash ? safeHash(contextHash) : 'no-ctx'}`;
+  const cacheKey = `wattson_weekly_v6_${todayStr}_${userGoal || 'default'}_${planMode}_${trainingMode}_${suppHash}_${methodology || 'polarized'}_${weekIndex || 'all'}_${contextHash ? safeHash(contextHash) : 'no-ctx'}`;
   
   if (!force) {
     const cached = getCache(cacheKey);
     if (cached) {
-      const normalized = normalizeBriefingDays(cached, planContext, trainingMode, supplementaryDisciplines);
+      const normalized = normalizeBriefingDays(cached, planContext, trainingMode, supplementaryDisciplines, methodology);
       emitProgress({
         percent: 100,
         stage: 'Plan ready',
@@ -2103,7 +2270,7 @@ export const getWeeklyBriefing = async (
   });
 
   const rawResult = safeParseJSON(response.text) as WeeklyBriefing;
-  const result = normalizeBriefingDays(rawResult, planContext, trainingMode, supplementaryDisciplines);
+  const result = normalizeBriefingDays(rawResult, planContext, trainingMode, supplementaryDisciplines, methodology);
   result.ftp = ftp || 250;
   setCache(cacheKey, result);
 
@@ -2137,6 +2304,7 @@ export const sendChatMessage = async (
     ftp?: number;
     trainingMode?: TrainingMode;
     supplementaryDisciplines?: SupplementaryDiscipline[];
+    methodology?: TrainingMethodology;
     preferredModel?: string;
   },
   onChunk?: (chunk: string) => void,
@@ -2783,7 +2951,8 @@ POWER MILESTONES & SPIKES:
     annualTrainingHistoryTable,
     ftp: context.ftp,
     trainingMode: context.trainingMode,
-    supplementaryDisciplines: context.supplementaryDisciplines
+    supplementaryDisciplines: context.supplementaryDisciplines,
+    methodology: context.methodology
   });
 
   // Keep recent 24 non-empty messages and annotate turns from earlier calendar days so old dates never bleed into today
