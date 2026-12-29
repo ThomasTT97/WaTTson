@@ -333,16 +333,6 @@ const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [stravaRestrictedCount, setStravaRestrictedCount] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('wattson_strava_restricted_count');
-      const parsed = saved ? parseInt(saved, 10) : 0;
-      return isNaN(parsed) ? 0 : parsed;
-    } catch {
-      return 0;
-    }
-  });
-  const [stravaNoticeDismissed, setStravaNoticeDismissed] = useState(false);
   const [intervalsPlannedWorkouts, setIntervalsPlannedWorkouts] = useState<PlannedWorkout[] | null>(() => {
     try {
       const saved = localStorage.getItem('wattson_planned_events_cache');
@@ -2611,14 +2601,7 @@ const App: React.FC = () => {
 
       const activitiesPromise = fetchActivities(activeCreds, 3650, {
         cachedActivities: cachedHistory?.activities,
-        forceFull: needsFullSync,
-        onSyncMetadata: ({ stravaRestrictedCount: hiddenCount }) => {
-          setStravaRestrictedCount(hiddenCount);
-          safeSetItem('wattson_strava_restricted_count', String(hiddenCount));
-          if (hiddenCount > 0) {
-            setStravaNoticeDismissed(false);
-          }
-        }
+        forceFull: needsFullSync
       });
 
       const wellnessPromise = fetchWellness(activeCreds, 3650, {
@@ -5277,44 +5260,6 @@ const App: React.FC = () => {
             
             {/* Past Section / Training History (Right Column on Desktop) */}
             <div ref={todayAndPastContainerRef} className="lg:col-span-7 flex flex-col space-y-2.5 pt-2 lg:pt-0">
-              {stravaRestrictedCount > 0 && !stravaNoticeDismissed && (
-                <div className="p-3.5 rounded-2xl border border-amber-500/25 bg-amber-500/[0.06] flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300 shrink-0 mt-0.5">
-                      <Info size={14} />
-                    </div>
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-xs font-semibold text-amber-200 leading-snug">
-                        {stravaRestrictedCount === 1
-                          ? '1 Strava-synced workout hidden by Intervals.icu'
-                          : `${stravaRestrictedCount} Strava-synced workouts hidden by Intervals.icu`}
-                      </p>
-                      <p className="text-[11px] text-slate-300/90 leading-relaxed">
-                        Intervals.icu blocks Strava-imported activities (such as runs synced via Strava) from third-party API apps. Connect your watch or app (Garmin, Apple Health, Coros, Polar, or Wahoo) directly in Intervals.icu Connections, then resync.
-                      </p>
-                      <div className="pt-1 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => { if (creds) loadData(creds, false, true); }}
-                          disabled={isSyncing}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[10.5px] font-semibold text-amber-200 transition-colors cursor-pointer disabled:opacity-50"
-                        >
-                          <RefreshCw size={11} className={isSyncing ? 'animate-spin' : ''} />
-                          <span>Full Resync</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setStravaNoticeDismissed(true)}
-                    className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer shrink-0"
-                    aria-label="Dismiss notice"
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              )}
               {ridesSections.sortedPastItems.length > 0 && (
                 <div className="flex flex-col space-y-2.5">
                   <div className="flex items-center justify-between px-1 pb-0.5">
@@ -6281,7 +6226,6 @@ const App: React.FC = () => {
                     powerCurves={powerCurves}
                     intervalsPlannedWorkouts={intervalsPlannedWorkouts}
                     hasCalendarAccess={hasIntervalsCalendarAccess()}
-                    stravaRestrictedCount={stravaRestrictedCount}
                     isSyncingIntervals={isSyncing}
                     syncError={syncError}
                     onResyncIntervals={() => { if (creds) loadData(creds, false, false); }}

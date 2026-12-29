@@ -24,7 +24,6 @@ interface SystemStatusPanelProps {
   powerCurves: AnnualPowerCurve[];
   intervalsPlannedWorkouts: PlannedWorkout[] | null;
   hasCalendarAccess: boolean;
-  stravaRestrictedCount: number;
   isSyncingIntervals: boolean;
   syncError: string | null;
   onResyncIntervals: () => void;
@@ -58,7 +57,6 @@ export const SystemStatusPanel: React.FC<SystemStatusPanelProps> = ({
   powerCurves,
   intervalsPlannedWorkouts,
   hasCalendarAccess,
-  stravaRestrictedCount,
   isSyncingIntervals,
   syncError,
   onResyncIntervals,
@@ -286,15 +284,6 @@ export const SystemStatusPanel: React.FC<SystemStatusPanelProps> = ({
                     : 'Read-only (Demo mode)'}
                 </span>
               </div>
-
-              {stravaRestrictedCount > 0 && (
-                <div className="px-4 py-2.5 flex items-center justify-between gap-4">
-                  <span className="text-amber-300/90">Strava-Restricted Stubs</span>
-                  <span className="font-mono tabular-nums text-amber-300 text-right">
-                    {stravaRestrictedCount} hidden by Intervals.icu API
-                  </span>
-                </div>
-              )}
 
               <div className="px-4 py-2.5 flex items-center justify-between gap-4">
                 <span className="text-slate-400 flex items-center gap-1.5">
