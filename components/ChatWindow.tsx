@@ -977,9 +977,11 @@ const ChatMessageItem: React.FC<{
           <div className="px-3.5 py-2.5 rounded-2xl rounded-br-sm bg-emerald-500/12 border border-emerald-500/20 text-slate-50 text-[13px] leading-relaxed break-words">
             {mainBody}
           </div>
-          {timeLabel && (
-            <span className="text-[10px] text-slate-500 mt-1 px-1 tabular-nums">
-              {timeLabel}
+          {(timeLabel || msg.source === 'telegram') && (
+            <span className="text-[10px] text-slate-500 mt-1 px-1 tabular-nums flex items-center gap-1">
+              {msg.source === 'telegram' && <span className="text-sky-400/90 font-medium">Telegram</span>}
+              {msg.source === 'telegram' && timeLabel && <span aria-hidden="true">·</span>}
+              {timeLabel && <span>{timeLabel}</span>}
             </span>
           )}
         </div>
@@ -1001,6 +1003,12 @@ const ChatMessageItem: React.FC<{
             <div className="flex items-center gap-1.5 text-[11px] min-w-0">
               <Bot size={13} className="text-emerald-400 shrink-0" />
               <span className="font-semibold text-white tracking-tight">waTTson</span>
+              {msg.source === 'telegram' && (
+                <>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-sky-400/90 font-medium">Telegram</span>
+                </>
+              )}
               {timeLabel && (
                 <>
                   <span className="text-slate-600" aria-hidden="true">·</span>

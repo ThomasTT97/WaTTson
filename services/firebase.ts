@@ -14,7 +14,8 @@ import {
   getDoc, 
   setDoc, 
   onSnapshot,
-  getDocFromServer 
+  getDocFromServer,
+  deleteField
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { SupplementaryDiscipline } from '../types';
@@ -118,6 +119,10 @@ export interface UserCloudProfile {
   athleteName?: string;
   avatarUrl?: string;
   expiresAt?: number;
+  telegramChatId?: string | null;
+  telegramUsername?: string | null;
+  telegramFirstName?: string | null;
+  telegramLinkedAt?: string | null;
 }
 
 // Auth Helpers
@@ -196,6 +201,18 @@ export async function saveUserCloudProfile(userId: string, data: Partial<UserClo
     if (data.athleteName !== undefined) cleanData.athleteName = data.athleteName;
     if (data.avatarUrl !== undefined) cleanData.avatarUrl = data.avatarUrl;
     if (data.expiresAt !== undefined) cleanData.expiresAt = Number(data.expiresAt);
+    if (data.telegramChatId !== undefined) {
+      cleanData.telegramChatId = data.telegramChatId === null || data.telegramChatId === '' ? deleteField() : data.telegramChatId;
+    }
+    if (data.telegramUsername !== undefined) {
+      cleanData.telegramUsername = data.telegramUsername === null || data.telegramUsername === '' ? deleteField() : data.telegramUsername;
+    }
+    if (data.telegramFirstName !== undefined) {
+      cleanData.telegramFirstName = data.telegramFirstName === null || data.telegramFirstName === '' ? deleteField() : data.telegramFirstName;
+    }
+    if (data.telegramLinkedAt !== undefined) {
+      cleanData.telegramLinkedAt = data.telegramLinkedAt === null || data.telegramLinkedAt === '' ? deleteField() : data.telegramLinkedAt;
+    }
 
     await setDoc(doc(db, 'users', userId), cleanData, { merge: true });
   } catch (error) {

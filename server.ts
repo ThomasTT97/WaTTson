@@ -8,6 +8,23 @@ import {
   getLlmStatusSnapshot,
   parseGeminiError
 } from './lib/llmFallback';
+import { verifyFirebaseIdToken, VerifiedFirebaseUser } from './lib/telegramAuth';
+import {
+  configureTelegramWebhook,
+  createPairingForUser,
+  drainQueuedUpdatesForUser,
+  getTelegramBotInfo,
+  getTelegramStatusForUser,
+  getUserLink,
+  hydrateUserLink,
+  processTelegramUpdate,
+  sendTelegramChatMessage,
+  startTelegramPolling,
+  stopTelegramPolling,
+  unlinkUser,
+  updateUserContext,
+  verifyWebhookSecretHeader
+} from './lib/telegramBridge';
 
 const app = express();
 app.set('trust proxy', 1); // Trust first proxy (Cloud Run / AI Studio)
@@ -206,6 +223,226 @@ app.post('/api/gemini/stream', aiLimiter, async (req, res) => {
       res.write(`data: ${JSON.stringify({ error: error?.message || 'Internal server error' })}\n\n`);
       res.end();
     }
+  }
+});
+
+// Rate limiters for Telegram bridge
+const telegramWebhookLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many webhook updates.' }
+});
+
+const telegramClientLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many Telegram sync requests.' }
+});
+
+// Reusable auth guard for waTTson browser client -> /api/telegram/*
+const requireTelegramClientAuth = async (
+  req: express.Request,
+  res: express.Response
+): Promise<VerifiedFirebaseUser | null> => {
+  const hasOriginOrReferer = Boolean(req.headers.origin || req.headers.referer);
+  const secFetchSite = req.headers['sec-fetch-site'];
+  if (hasOriginOrReferer && !isAllowedOrigin(req)) {
+    res.status(403).json({ error: 'Access denied: Invalid request origin.' });
+    return null;
+  }
+  if (!hasOriginOrReferer && secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    res.status(403).json({ error: 'Access denied: Cross-site request blocked.' });
+    return null;
+  }
+  const clientHeader = req.headers['x-wattson-client'];
+  const appIdHeader = req.headers['x-wattson-app-id'];
+  if (!clientHeader || appIdHeader !== EXPECTED_APP_ID) {
+    res.status(403).json({ error: 'Direct access forbidden. Requests must originate from the waTTson client.' });
+    return null;
+  }
+
+  try {
+    const user = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({ error: 'Please sign in with Google to use Telegram chat linking.' });
+      return null;
+    }
+    return user;
+  } catch (err: any) {
+    console.error('[Telegram Auth] Token verification error:', err?.message || err);
+    res.status(500).json({ error: 'Authentication verification failed.' });
+    return null;
+  }
+};
+
+// Public Telegram Bot webhook receiver (strictly gated by X-Telegram-Bot-Api-Secret-Token)
+app.post('/api/telegram/webhook', telegramWebhookLimiter, (req, res) => {
+  if (!verifyWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'], process.env)) {
+    return res.status(401).json({ error: 'Invalid Telegram webhook secret token.' });
+  }
+  const update = req.body;
+  res.status(200).json({ ok: true });
+  void processTelegramUpdate(update, process.env).catch(err => {
+    console.error('[Telegram Webhook] Update processing failed:', err?.message || err);
+  });
+});
+
+// Authenticated Telegram status for signed-in rider
+app.get('/api/telegram/status', telegramClientLimiter, async (req, res) => {
+  const user = await requireTelegramClientAuth(req, res);
+  if (!user) return;
+  try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    const status = await getTelegramStatusForUser(user.uid, process.env);
+    return res.json(status);
+  } catch (err: any) {
+    console.error('[Telegram Status] Error:', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'Failed to fetch Telegram status.' });
+  }
+});
+
+// Generate single-use pairing code to link a Telegram private chat to this user
+app.post('/api/telegram/pair', telegramClientLimiter, async (req, res) => {
+  const user = await requireTelegramClientAuth(req, res);
+  if (!user) return;
+  try {
+    if (!process.env.TELEGRAM_BOT_TOKEN?.trim()) {
+      return res.status(400).json({ error: 'TELEGRAM_BOT_TOKEN is not configured in server secrets yet.' });
+    }
+    const { code, expiresAt } = createPairingForUser(user.uid);
+    const { info } = await getTelegramBotInfo(process.env);
+    const deepLink = info?.username ? `https://t.me/${info.username}?start=${code}` : null;
+    return res.json({ code, expiresAt, deepLink, bot: info });
+  } catch (err: any) {
+    console.error('[Telegram Pair] Error:', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'Failed to generate pairing code.' });
+  }
+});
+
+// Restore saved link metadata & coaching context after page reload / server restart
+app.post('/api/telegram/hydrate', telegramClientLimiter, async (req, res) => {
+  const user = await requireTelegramClientAuth(req, res);
+  if (!user) return;
+  try {
+    const { link, context } = req.body || {};
+    if (link && typeof link === 'object' && typeof link.chatId === 'string') {
+      hydrateUserLink(user.uid, {
+        chatId: link.chatId,
+        username: typeof link.username === 'string' ? link.username : undefined,
+        firstName: typeof link.firstName === 'string' ? link.firstName : undefined,
+        linkedAt: typeof link.linkedAt === 'string' ? link.linkedAt : undefined
+      });
+    }
+    if (context && typeof context === 'object') {
+      updateUserContext(user.uid, context);
+    }
+    const status = await getTelegramStatusForUser(user.uid, process.env);
+    return res.json(status);
+  } catch (err: any) {
+    console.error('[Telegram Hydrate] Error:', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'Failed to hydrate Telegram link.' });
+  }
+});
+
+// Bidirectional sync: push updated coaching context & pull queued Telegram messages/actions
+app.post('/api/telegram/sync', telegramClientLimiter, async (req, res) => {
+  const user = await requireTelegramClientAuth(req, res);
+  if (!user) return;
+  try {
+    const { context, ackMessageIds, ackActionIds } = req.body || {};
+    if (context && typeof context === 'object') {
+      updateUserContext(user.uid, context);
+    }
+    const drained = drainQueuedUpdatesForUser(user.uid, ackMessageIds, ackActionIds);
+    const link = getUserLink(user.uid);
+    return res.json({
+      linked: Boolean(link),
+      link: link
+        ? {
+            chatId: link.chatId,
+            username: link.username,
+            firstName: link.firstName,
+            linkedAt: link.linkedAt
+          }
+        : null,
+      messages: drained.messages,
+      actions: drained.actions
+    });
+  } catch (err: any) {
+    console.error('[Telegram Sync] Error:', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'Failed to sync with Telegram bridge.' });
+  }
+});
+
+// Unlink the current user's Telegram chat
+app.post('/api/telegram/unlink', telegramClientLimiter, async (req, res) => {
+  const user = await requireTelegramClientAuth(req, res);
+  if (!user) return;
+  try {
+    unlinkUser(user.uid);
+    return res.json({ ok: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to unlink Telegram.' });
+  }
+});
+
+// Send a real test message to the user's linked Telegram chat
+app.post('/api/telegram/test', telegramClientLimiter, async (req, res) => {
+  const user = await requireTelegramClientAuth(req, res);
+  if (!user) return;
+  try {
+    const link = getUserLink(user.uid);
+    if (!link) {
+      return res.status(400).json({ error: 'No Telegram chat is currently linked to your account.' });
+    }
+    await sendTelegramChatMessage(
+      process.env,
+      link.chatId,
+      'waTTson test message: You are connected! Reply here anytime to chat with your coach, or use /today and /week.'
+    );
+    return res.json({ ok: true });
+  } catch (err: any) {
+    console.error('[Telegram Test] Error:', err?.message || err);
+    return res.status(502).json({ error: err?.message || 'Failed to send test message to Telegram.' });
+  }
+});
+
+// Switch Telegram transport between polling (best for dev/preview), webhook (public HTTPS), or off
+app.post('/api/telegram/mode', telegramClientLimiter, async (req, res) => {
+  const user = await requireTelegramClientAuth(req, res);
+  if (!user) return;
+  try {
+    const { mode, webhookUrl } = req.body || {};
+    if (mode !== 'polling' && mode !== 'webhook' && mode !== 'off') {
+      return res.status(400).json({ error: 'Invalid mode. Use "polling", "webhook", or "off".' });
+    }
+    if (mode === 'polling') {
+      if (!process.env.TELEGRAM_BOT_TOKEN?.trim()) {
+        return res.status(400).json({ error: 'TELEGRAM_BOT_TOKEN is not configured in server secrets yet.' });
+      }
+      startTelegramPolling(process.env);
+    } else if (mode === 'off') {
+      stopTelegramPolling();
+    } else if (mode === 'webhook') {
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+      const fallbackUrl = originHeader ? `${originHeader}/api/telegram/webhook` : '';
+      const targetUrl = typeof webhookUrl === 'string' && webhookUrl.trim().length > 0
+        ? webhookUrl.trim()
+        : fallbackUrl;
+      if (!targetUrl) {
+        return res.status(400).json({ error: 'A public HTTPS webhook URL is required.' });
+      }
+      await configureTelegramWebhook(process.env, targetUrl);
+    }
+    const status = await getTelegramStatusForUser(user.uid, process.env);
+    return res.json(status);
+  } catch (err: any) {
+    console.error('[Telegram Mode] Error:', err?.message || err);
+    return res.status(400).json({ error: err?.message || 'Failed to update Telegram transport mode.' });
   }
 });
 

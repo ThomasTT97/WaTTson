@@ -193,6 +193,7 @@ export interface ChatMessage {
   isStreaming?: boolean;
   intervalsSyncStatus?: 'syncing' | 'synced' | 'error' | 'local_only';
   intervalsSyncError?: string;
+  source?: 'web' | 'telegram';
 }
 
 export interface UserProfileAnalysis {

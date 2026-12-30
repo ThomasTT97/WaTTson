@@ -35,7 +35,8 @@ service cloud.firestore {
           'planContext', 'chatHistoryJson',
           'intervalsApiKey', 'intervalsAthleteId', 'weeklyBriefingJson',
           'generatedWeeksJson', 'createdAt', 'updatedAt',
-          'provider', 'accessToken', 'refreshToken', 'athleteName', 'avatarUrl', 'expiresAt'
+          'provider', 'accessToken', 'refreshToken', 'athleteName', 'avatarUrl', 'expiresAt',
+          'telegramChatId', 'telegramUsername', 'telegramFirstName', 'telegramLinkedAt'
         ])
         && data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
         && data.email is string && data.email.size() <= 256
@@ -60,7 +61,11 @@ service cloud.firestore {
         && (!('refreshToken' in data) || (data.refreshToken is string && data.refreshToken.size() <= 2048))
         && (!('athleteName' in data) || (data.athleteName is string && data.athleteName.size() <= 128))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1024))
-        && (!('expiresAt' in data) || (data.expiresAt is number));
+        && (!('expiresAt' in data) || (data.expiresAt is number))
+        && (!('telegramChatId' in data) || (data.telegramChatId is string && data.telegramChatId.size() <= 32 && data.telegramChatId.matches('^[0-9\\-]+$')))
+        && (!('telegramUsername' in data) || (data.telegramUsername is string && data.telegramUsername.size() <= 64))
+        && (!('telegramFirstName' in data) || (data.telegramFirstName is string && data.telegramFirstName.size() <= 64))
+        && (!('telegramLinkedAt' in data) || (data.telegramLinkedAt is string && data.telegramLinkedAt.size() <= 64));
     }
 
     // User document path

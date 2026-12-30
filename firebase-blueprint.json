@@ -122,6 +122,27 @@
         "expiresAt": {
           "type": "number",
           "description": "OAuth token expiration timestamp"
+        },
+        "telegramChatId": {
+          "type": "string",
+          "description": "Linked Telegram chat ID for chatting with waTTson",
+          "maxLength": 32,
+          "pattern": "^[0-9\\-]+$"
+        },
+        "telegramUsername": {
+          "type": "string",
+          "description": "Linked Telegram username",
+          "maxLength": 64
+        },
+        "telegramFirstName": {
+          "type": "string",
+          "description": "Linked Telegram first name",
+          "maxLength": 64
+        },
+        "telegramLinkedAt": {
+          "type": "string",
+          "description": "ISO timestamp when Telegram account was linked",
+          "maxLength": 64
         }
       },
       "required": ["id", "email"]

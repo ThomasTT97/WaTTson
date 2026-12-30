@@ -68,6 +68,15 @@ import { AerobicEfficiencyDecouplingChart } from './components/AerobicEfficiency
 import { CoachingModal } from './components/CoachingModal';
 import { MethodologyInfo } from './components/MethodologyInfo';
 import { SystemStatusPanel } from './components/SystemStatusPanel';
+import { TelegramSettingsPanel } from './components/TelegramSettingsPanel';
+import {
+  TelegramStatusSnapshot,
+  TelegramLinkMetadata,
+  TelegramCoachingContextPayload,
+  fetchTelegramStatus,
+  hydrateTelegramBridge,
+  syncTelegramBridge
+} from './services/telegramService';
 import { LibraryWorkout } from './services/workoutLibrary';
 import { generateDataDrivenRestRationale } from './services/restRationaleService';
 import { StepLabel, getStepPhaseLabel, GroupedWorkoutStepsList, scaleLabelWatts, isEnduranceWorkout, VisualProfileChart, calculateWorkoutAverageWatts } from './components/StepLabel';
@@ -560,8 +569,14 @@ const App: React.FC = () => {
   const [showAdditionalStats, setShowAdditionalStats] = useState(false);
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library' | 'versions' | 'system_status' | 'notifications'>('main');
+  const [settingsView, setSettingsView] = useState<'main' | 'goal' | 'data' | 'rider_profile' | 'training_method' | 'ftp' | 'workout_library' | 'versions' | 'system_status' | 'notifications' | 'telegram'>('main');
   const [notifSettings, setNotifSettings] = useState(() => getNotificationSettings());
+  const [telegramStatus, setTelegramStatus] = useState<TelegramStatusSnapshot | null>(null);
+  const [telegramStatusLoading, setTelegramStatusLoading] = useState(false);
+  const [telegramStatusError, setTelegramStatusError] = useState<string | null>(null);
+  const [telegramLinkMeta, setTelegramLinkMeta] = useState<TelegramLinkMetadata | null>(null);
+  const telegramHydratedRef = useRef<string | null>(null);
+  const telegramSyncInFlightRef = useRef(false);
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [llmStatusLoading, setLlmStatusLoading] = useState(false);
   const [llmStatusError, setLlmStatusError] = useState<string | null>(null);
@@ -2300,6 +2315,18 @@ const App: React.FC = () => {
         setCreds(restoredCreds);
         safeSetItem('wattson_creds', JSON.stringify(restoredCreds));
       }
+
+      // 6. Telegram link metadata (non-secret)
+      if (profile.telegramChatId) {
+        setTelegramLinkMeta({
+          chatId: profile.telegramChatId,
+          username: profile.telegramUsername || undefined,
+          firstName: profile.telegramFirstName || undefined,
+          linkedAt: profile.telegramLinkedAt || new Date().toISOString()
+        });
+      } else {
+        setTelegramLinkMeta(null);
+      }
     } finally {
       setTimeout(() => {
         isApplyingRemoteSyncRef.current = false;
@@ -3723,6 +3750,262 @@ const App: React.FC = () => {
 
   const currentWorkout = suggestion ? (showAlternative ? suggestion.alternative : suggestion.primary) : null;
   const effectiveDesktopSettingsView = settingsView === 'main' ? 'rider_profile' : settingsView;
+
+  const buildTelegramContextPayload = useCallback((): TelegramCoachingContextPayload => {
+    const now = new Date();
+    const todayIso = toLocalDateStr(now);
+    const tomorrowDate = new Date(now);
+    tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+    const yesterdayDate = new Date(now);
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const tomorrowIso = toLocalDateStr(tomorrowDate);
+    const yesterdayIso = toLocalDateStr(yesterdayDate);
+
+    const todayActuals = (activities || []).filter(a =>
+      isCompletedWorkoutActivity(a) && a.start_date_local.startsWith(todayIso)
+    );
+    const yesterdayActuals = (activities || []).filter(a =>
+      isCompletedWorkoutActivity(a) && a.start_date_local.startsWith(yesterdayIso)
+    );
+
+    const todayActivitiesSummary = todayActuals.length > 0
+      ? todayActuals.map(a => {
+          const mins = Math.round((a.moving_time || 0) / 60);
+          const tss = Math.round(a.icu_training_load || a.icu_tss || 0);
+          const avgW = Math.round(a.average_watts || a.icu_average_watts || 0);
+          return `${a.name} (${mins}m, ${tss} TSS${avgW > 0 ? `, ${avgW}W avg` : ''})`;
+        }).join('; ')
+      : '0 activities recorded today.';
+
+    const yesterdaySummary = yesterdayActuals.length > 0
+      ? yesterdayActuals.map(a => {
+          const mins = Math.round((a.moving_time || 0) / 60);
+          const tss = Math.round(a.icu_training_load || a.icu_tss || 0);
+          return `${a.name} (${mins}m, ${tss} TSS)`;
+        }).join('; ')
+      : 'REST DAY (0 TSS)';
+
+    const todayPlannedItem = ridesSections.sortedTodayItems.find(i => i.type === 'today_suggested')?.dayData;
+    const todayPlannedSummary = todayPlannedItem
+      ? `${todayPlannedItem.focus} (${formatDurationDisplay(todayPlannedItem.duration_target)}, ${todayPlannedItem.intensity}, ~${todayPlannedItem.load_target} TSS) — ${todayPlannedItem.why || ''}`
+      : currentWorkout
+        ? `${currentWorkout.title} (${currentWorkout.duration_minutes}m, ${currentWorkout.intensity}, ~${currentWorkout.tss || 0} TSS) — ${currentWorkout.description}`
+        : 'No specific planned workout for today.';
+
+    const upcomingPlanSummary = (weeklyBriefing?.days || [])
+      .slice(0, 7)
+      .map(d => {
+        const isRest = d.intensity === 'Rest' || (d.duration_target || 0) <= 0;
+        return `• ${d.day}: ${isRest ? 'Rest Day' : `${formatDurationDisplay(d.duration_target)} ${d.focus} (${d.intensity}, ~${d.load_target} TSS)`}`;
+      })
+      .join('\n');
+
+    const recentActivitiesSummary = [...(activities || [])]
+      .filter(isCompletedWorkoutActivity)
+      .sort((a, b) => b.start_date_local.localeCompare(a.start_date_local))
+      .slice(0, 12)
+      .map(a => {
+        const dateStr = a.start_date_local.split('T')[0];
+        const mins = Math.round((a.moving_time || 0) / 60);
+        const tss = Math.round(a.icu_training_load || a.icu_tss || 0);
+        const avgW = Math.round(a.average_watts || a.icu_average_watts || 0);
+        return `${dateStr}: ${a.name} (${mins}m, ${tss} TSS${avgW > 0 ? `, ${avgW}W` : ''})`;
+      })
+      .join('\n');
+
+    const latestCurve = powerCurves?.[0];
+    const powerCurveSummary = latestCurve
+      ? `${latestCurve.year} Bests: ${latestCurve.bests.filter(b => [5, 60, 300, 1200, 3600].includes(b.duration)).map(b => `${b.duration >= 60 ? `${b.duration / 60}m` : `${b.duration}s`}: ${b.watts}W`).join(', ')}`
+      : undefined;
+
+    return {
+      goal: userGoal || undefined,
+      ftp: ftp || undefined,
+      readiness: suggestion?.readiness_score ?? stats.readiness,
+      recentLoad: stats.total7DayLoad,
+      ctl: typeof stats.ctl === 'number' ? Math.round(stats.ctl) : null,
+      atl: typeof stats.atl === 'number' ? Math.round(stats.atl) : null,
+      form: typeof stats.form === 'number' ? Math.round(stats.form) : null,
+      trainingMode,
+      methodology: trainingMethodology,
+      supplementaryDisciplines,
+      dayLabel: chatContextSummary.dayLabel,
+      todayIso,
+      tomorrowDateStr: tomorrowIso,
+      yesterdayDateStr: yesterdayIso,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      todayActivitiesSummary,
+      todayPlannedSummary,
+      upcomingPlanSummary: upcomingPlanSummary || undefined,
+      activePlanDirectivesSummary: planContext || undefined,
+      yesterdaySummary,
+      recentActivitiesSummary: recentActivitiesSummary || undefined,
+      powerCurveSummary,
+      preferredModel: preferredChatModel,
+      recentMessages: messages
+        .filter(m => m.text && m.text.trim().length > 0)
+        .slice(-12)
+        .map(m => ({ role: m.role, text: m.text.trim(), timestamp: m.timestamp }))
+    };
+  }, [
+    activities,
+    ridesSections,
+    currentWorkout,
+    weeklyBriefing,
+    powerCurves,
+    userGoal,
+    ftp,
+    suggestion,
+    stats,
+    trainingMode,
+    trainingMethodology,
+    supplementaryDisciplines,
+    chatContextSummary,
+    planContext,
+    preferredChatModel,
+    messages
+  ]);
+
+  const refreshTelegramStatus = useCallback(async () => {
+    if (!currentUser) {
+      setTelegramStatus(null);
+      setTelegramStatusError(null);
+      return;
+    }
+    setTelegramStatusLoading(true);
+    setTelegramStatusError(null);
+    try {
+      const snap = await fetchTelegramStatus();
+      setTelegramStatus(snap);
+    } catch (err: any) {
+      setTelegramStatusError(err?.message || 'Unable to load Telegram status.');
+    } finally {
+      setTelegramStatusLoading(false);
+    }
+  }, [currentUser]);
+
+  const handleTelegramLinkConfirmed = useCallback(async (link: TelegramLinkMetadata) => {
+    if (!currentUser) return;
+    const isSame = telegramLinkMeta?.chatId === link.chatId && telegramLinkMeta?.username === link.username;
+    setTelegramLinkMeta(link);
+    if (!isSame) {
+      await saveUserCloudProfile(currentUser.uid, {
+        telegramChatId: link.chatId,
+        telegramUsername: link.username || null,
+        telegramFirstName: link.firstName || null,
+        telegramLinkedAt: link.linkedAt
+      });
+    }
+  }, [currentUser, telegramLinkMeta]);
+
+  const handleTelegramUnlinked = useCallback(async () => {
+    setTelegramLinkMeta(null);
+    telegramHydratedRef.current = null;
+    if (currentUser) {
+      await saveUserCloudProfile(currentUser.uid, {
+        telegramChatId: null,
+        telegramUsername: null,
+        telegramFirstName: null,
+        telegramLinkedAt: null
+      });
+    }
+  }, [currentUser]);
+
+  const runTelegramSync = useCallback(async (includeContext = true) => {
+    if (!currentUser || telegramSyncInFlightRef.current) return;
+    telegramSyncInFlightRef.current = true;
+    try {
+      const payload = includeContext ? buildTelegramContextPayload() : undefined;
+      const result = await syncTelegramBridge({ context: payload });
+
+      const ackMessageIds: string[] = [];
+      const ackActionIds: string[] = [];
+
+      if (result.messages && result.messages.length > 0) {
+        ackMessageIds.push(...result.messages.map(m => m.id));
+        const activeUid = currentUser.uid;
+        setMessages(prev => {
+          const existingIds = new Set(prev.map(m => m.id).filter(Boolean));
+          const fresh = result.messages
+            .filter(m => !existingIds.has(m.id))
+            .map(m => ({
+              id: m.id,
+              role: m.role,
+              text: m.text,
+              timestamp: m.timestamp,
+              source: 'telegram' as const
+            }));
+          if (fresh.length === 0) return prev;
+          const merged = [...prev, ...fresh].slice(-50);
+          const serialized = JSON.stringify(merged);
+          safeSetItem(getChatStorageKey(activeUid), serialized);
+          saveUserCloudProfile(activeUid, { chatHistoryJson: serialized }).catch(() => {});
+          return merged;
+        });
+      }
+
+      if (result.actions && result.actions.length > 0) {
+        for (const action of result.actions) {
+          ackActionIds.push(action.id);
+          if (action.type === 'add_workout' && action.payload) {
+            await Promise.resolve(handleAddWorkoutFromChat(action.payload)).catch(console.error);
+          } else if (action.type === 'update_plan' && action.payload) {
+            handleAddTweakFromApp(action.payload, undefined, false);
+          }
+        }
+      }
+
+      if (ackMessageIds.length > 0 || ackActionIds.length > 0) {
+        await syncTelegramBridge({ ackMessageIds, ackActionIds }).catch(() => {});
+      }
+    } catch {
+      // Quietly ignore transient background sync failures
+    } finally {
+      telegramSyncInFlightRef.current = false;
+    }
+  }, [currentUser, buildTelegramContextPayload, handleAddWorkoutFromChat, handleAddTweakFromApp]);
+
+  // Hydrate server Telegram bridge when signed in and link metadata is available
+  useEffect(() => {
+    if (!currentUser) {
+      telegramHydratedRef.current = null;
+      return;
+    }
+    const hydrateKey = `${currentUser.uid}:${telegramLinkMeta?.chatId || 'none'}`;
+    if (telegramHydratedRef.current === hydrateKey) return;
+    telegramHydratedRef.current = hydrateKey;
+    hydrateTelegramBridge(telegramLinkMeta, buildTelegramContextPayload())
+      .then(snap => setTelegramStatus(snap))
+      .catch(() => {});
+  }, [currentUser, telegramLinkMeta, buildTelegramContextPayload]);
+
+  // Refresh Telegram status when opening the Telegram settings panel
+  useEffect(() => {
+    if (activeTab === 'settings' && settingsView === 'telegram') {
+      refreshTelegramStatus();
+    }
+  }, [activeTab, settingsView, refreshTelegramStatus]);
+
+  // Keep Telegram context fresh (debounced) & poll for new Telegram messages while visible
+  useEffect(() => {
+    if (!currentUser || !telegramLinkMeta?.chatId) return;
+    const debounce = setTimeout(() => {
+      if (document.visibilityState === 'visible') {
+        void runTelegramSync(true);
+      }
+    }, 2000);
+    return () => clearTimeout(debounce);
+  }, [currentUser, telegramLinkMeta?.chatId, userGoal, ftp, weeklyBriefing, planContext, suggestion, runTelegramSync]);
+
+  useEffect(() => {
+    if (!currentUser || !telegramLinkMeta?.chatId) return;
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void runTelegramSync(false);
+      }
+    }, 8000);
+    return () => clearInterval(interval);
+  }, [currentUser, telegramLinkMeta?.chatId, runTelegramSync]);
 
   const renderInsightsContent = (variant: 'modal' | 'inline' = 'modal') => {
     const now = new Date();
@@ -5571,6 +5854,31 @@ const App: React.FC = () => {
                   </button>
 
                   <button
+                    onClick={() => setSettingsView("telegram")}
+                    className={`w-full min-h-[56px] p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
+                      effectiveDesktopSettingsView === 'telegram'
+                        ? 'md:bg-emerald-500/[0.08] hover:bg-white/[0.03]'
+                        : 'hover:bg-white/[0.03] active:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400 shrink-0">
+                        <Send size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white tracking-tight">Telegram Chat</p>
+                        <p className="text-[10.5px] text-slate-400 font-medium truncate">Chat with waTTson in Telegram</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 ml-3">
+                      <span className={`text-[10px] font-semibold ${telegramLinkMeta ? 'text-emerald-400' : 'text-slate-300'}`}>
+                        {telegramLinkMeta ? 'Linked' : 'Setup'}
+                      </span>
+                      <ChevronRight size={14} className="text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                    </div>
+                  </button>
+
+                  <button
                     onClick={() => setSettingsView("versions")}
                     className={`w-full min-h-[56px] p-3.5 flex items-center justify-between group transition-colors text-left cursor-pointer ${
                       effectiveDesktopSettingsView === 'versions'
@@ -5677,6 +5985,8 @@ const App: React.FC = () => {
                      settingsView === "goal" ? "Goal & Ambition" : 
                      settingsView === "training_method" ? "Training Setup" : 
                      settingsView === "workout_library" ? "Workout Library" :
+                     settingsView === "notifications" ? "Notifications" :
+                     settingsView === "telegram" ? "Telegram Chat" :
                      settingsView === "system_status" ? "System Status" :
                      settingsView === "versions" ? "App Versions" : ""}
                   </h2>
@@ -5692,6 +6002,8 @@ const App: React.FC = () => {
                      effectiveDesktopSettingsView === "goal" ? "Goal & Ambition" : 
                      effectiveDesktopSettingsView === "training_method" ? "Training Setup" : 
                      effectiveDesktopSettingsView === "workout_library" ? "Workout Library" :
+                     effectiveDesktopSettingsView === "notifications" ? "Notifications" :
+                     effectiveDesktopSettingsView === "telegram" ? "Telegram Chat" :
                      effectiveDesktopSettingsView === "system_status" ? "System Status" :
                      "App Versions"}
                   </h2>
@@ -5701,6 +6013,8 @@ const App: React.FC = () => {
                      effectiveDesktopSettingsView === "goal" ? "Set your primary event or performance focus." : 
                      effectiveDesktopSettingsView === "training_method" ? "Choose your primary sport, cross-training disciplines, and distribution model." : 
                      effectiveDesktopSettingsView === "workout_library" ? "Browse structured sessions to apply today or schedule on Intervals.icu." :
+                     effectiveDesktopSettingsView === "notifications" ? "Manage daily morning workout reminder alerts." :
+                     effectiveDesktopSettingsView === "telegram" ? "Link your private Telegram chat to message waTTson directly from anywhere." :
                      effectiveDesktopSettingsView === "system_status" ? "Intervals.icu API telemetry, LLM fallback availability, and active model insights." :
                      "Release history and recent improvements."}
                   </p>
@@ -6128,6 +6442,19 @@ const App: React.FC = () => {
                       </div>
                     </div>
                   </div>
+                )}
+
+                {settingsView === "telegram" && (
+                  <TelegramSettingsPanel
+                    currentUser={currentUser}
+                    status={telegramStatus}
+                    loading={telegramStatusLoading}
+                    error={telegramStatusError}
+                    onRefresh={refreshTelegramStatus}
+                    onLinkConfirmed={handleTelegramLinkConfirmed}
+                    onUnlinked={handleTelegramUnlinked}
+                    onSyncNow={() => runTelegramSync(true)}
+                  />
                 )}
 
                 {settingsView === "versions" && (
