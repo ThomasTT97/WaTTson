@@ -19,9 +19,11 @@ export interface TelegramLinkRecord {
 }
 
 export interface TelegramChatTurn {
+  id?: string;
   role: 'user' | 'model';
   text: string;
   timestamp?: number;
+  source?: 'web' | 'telegram';
 }
 
 export interface TelegramCoachingContext {
@@ -62,7 +64,7 @@ export interface TelegramSyncedMessage {
 
 export interface TelegramPendingAction {
   id: string;
-  type: 'update_plan' | 'add_workout';
+  type: 'update_plan' | 'add_workout' | 'clear_chat';
   payload: string;
   timestamp: number;
 }
@@ -104,6 +106,7 @@ const contextsByUid = new Map<string, TelegramCoachingContext>();
 const queuedMessagesByUid = new Map<string, TelegramSyncedMessage[]>();
 const queuedActionsByUid = new Map<string, TelegramPendingAction[]>();
 const conversationBuffersByUid = new Map<string, TelegramChatTurn[]>();
+const lastClearedAtByUid = new Map<string, number>();
 const processedUpdateIds = new Set<number>();
 
 let botInfoCache: { info: TelegramBotInfo; fetchedAt: number } | null = null;
@@ -367,11 +370,13 @@ export function sanitizeCoachingContext(raw: any): TelegramCoachingContext {
           typeof m.text === 'string' &&
           m.text.trim().length > 0
       )
-      .slice(-MAX_CONTEXT_MESSAGES)
+      .slice(-MAX_CONTEXT_MESSAGES * 2)
       .map((m: any) => ({
+        id: sanitizeString(m.id, 128),
         role: m.role as 'user' | 'model',
         text: m.text.trim().slice(0, 1200),
-        timestamp: typeof m.timestamp === 'number' ? m.timestamp : undefined
+        timestamp: typeof m.timestamp === 'number' ? m.timestamp : undefined,
+        source: m.source === 'telegram' ? 'telegram' : 'web'
       }));
   }
 
@@ -433,6 +438,7 @@ export function unlinkUser(uid: string): boolean {
   conversationBuffersByUid.delete(uid);
   queuedMessagesByUid.delete(uid);
   queuedActionsByUid.delete(uid);
+  lastClearedAtByUid.delete(uid);
   const code = pendingCodeByUid.get(uid);
   if (code) {
     pendingPairingsByCode.delete(code);
@@ -441,14 +447,66 @@ export function unlinkUser(uid: string): boolean {
   return true;
 }
 
+function mergeConversationTurns(
+  existing: TelegramChatTurn[],
+  incoming: TelegramChatTurn[],
+  lastClearedAt: number
+): TelegramChatTurn[] {
+  const maxTurns = MAX_CONTEXT_MESSAGES * 2;
+  const combined: TelegramChatTurn[] = [];
+  const seenIds = new Set<string>();
+
+  const tryAdd = (turn: TelegramChatTurn) => {
+    const cleanText = turn.text.trim();
+    if (!cleanText) return;
+    if (lastClearedAt > 0 && typeof turn.timestamp === 'number' && turn.timestamp <= lastClearedAt) {
+      return;
+    }
+    if (turn.id && seenIds.has(turn.id)) {
+      return;
+    }
+    const duplicateByContent = combined.some(other => {
+      if (other.role !== turn.role) return false;
+      if (other.text.trim() !== cleanText) return false;
+      if (typeof other.timestamp === 'number' && typeof turn.timestamp === 'number') {
+        return Math.abs(other.timestamp - turn.timestamp) < 15000;
+      }
+      return true;
+    });
+    if (duplicateByContent) return;
+
+    if (turn.id) seenIds.add(turn.id);
+    combined.push({
+      id: turn.id,
+      role: turn.role,
+      text: cleanText,
+      timestamp: turn.timestamp,
+      source: turn.source
+    });
+  };
+
+  for (const t of existing) tryAdd(t);
+  for (const t of incoming) tryAdd(t);
+
+  combined.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  return combined.slice(-maxTurns);
+}
+
+export function clearConversationForUser(uid: string): void {
+  const now = Date.now();
+  lastClearedAtByUid.set(uid, now);
+  conversationBuffersByUid.set(uid, []);
+  queuedMessagesByUid.set(uid, []);
+}
+
 export function updateUserContext(uid: string, rawContext: any): TelegramCoachingContext {
   const sanitized = sanitizeCoachingContext(rawContext);
   contextsByUid.set(uid, sanitized);
   if (sanitized.recentMessages && sanitized.recentMessages.length > 0) {
-    const existingBuf = conversationBuffersByUid.get(uid);
-    if (!existingBuf || existingBuf.length === 0) {
-      conversationBuffersByUid.set(uid, [...sanitized.recentMessages]);
-    }
+    const existingBuf = conversationBuffersByUid.get(uid) || [];
+    const lastClearedAt = lastClearedAtByUid.get(uid) || 0;
+    const merged = mergeConversationTurns(existingBuf, sanitized.recentMessages, lastClearedAt);
+    conversationBuffersByUid.set(uid, merged);
   }
   return sanitized;
 }
@@ -787,8 +845,19 @@ export async function processTelegramUpdate(
   }
 
   if (lowerCmd === '/clear') {
-    conversationBuffersByUid.set(uid, []);
-    await sendTelegramChatMessage(env, chatId, 'Conversation cleared. Ready for your next question!');
+    const nowTs = Date.now();
+    clearConversationForUser(uid);
+    enqueuePendingAction(uid, {
+      id: `tg_clr_${nowTs}_${crypto.randomBytes(3).toString('hex')}`,
+      type: 'clear_chat',
+      payload: String(nowTs),
+      timestamp: nowTs
+    });
+    await sendTelegramChatMessage(
+      env,
+      chatId,
+      'Conversation cleared in both Telegram and the waTTson app. Ready for your next question!'
+    );
     return;
   }
 
@@ -867,22 +936,27 @@ export async function processTelegramUpdate(
   await sendTelegramChatMessage(env, chatId, outboundText);
 
   // Update in-memory conversation buffer and queue both turns for web/Firestore sync
-  const nextBuf: TelegramChatTurn[] = [
-    ...buffer,
-    { role: 'user' as const, text: rawText, timestamp: nowTs },
-    { role: 'model' as const, text: replyRaw.trim(), timestamp: nowTs + 1 }
-  ].slice(-MAX_CONTEXT_MESSAGES * 2);
+  const userMsgId = `tg_u_${nowTs}_${crypto.randomBytes(3).toString('hex')}`;
+  const modelMsgId = `tg_m_${nowTs}_${crypto.randomBytes(3).toString('hex')}`;
+  const nextBuf: TelegramChatTurn[] = mergeConversationTurns(
+    buffer,
+    [
+      { id: userMsgId, role: 'user' as const, text: rawText, timestamp: nowTs, source: 'telegram' as const },
+      { id: modelMsgId, role: 'model' as const, text: replyRaw.trim(), timestamp: nowTs + 1, source: 'telegram' as const }
+    ],
+    lastClearedAtByUid.get(uid) || 0
+  );
   conversationBuffersByUid.set(uid, nextBuf);
 
   enqueueTelegramMessage(uid, {
-    id: `tg_u_${nowTs}_${crypto.randomBytes(3).toString('hex')}`,
+    id: userMsgId,
     role: 'user',
     text: rawText,
     timestamp: nowTs,
     source: 'telegram'
   });
   enqueueTelegramMessage(uid, {
-    id: `tg_m_${nowTs}_${crypto.randomBytes(3).toString('hex')}`,
+    id: modelMsgId,
     role: 'model',
     text: replyRaw.trim(),
     timestamp: nowTs + 1,

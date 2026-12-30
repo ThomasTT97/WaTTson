@@ -10,6 +10,7 @@ import {
 } from './lib/llmFallback';
 import { verifyFirebaseIdToken, VerifiedFirebaseUser } from './lib/telegramAuth';
 import {
+  clearConversationForUser,
   configureTelegramWebhook,
   createPairingForUser,
   drainQueuedUpdatesForUser,
@@ -353,7 +354,10 @@ app.post('/api/telegram/sync', telegramClientLimiter, async (req, res) => {
   const user = await requireTelegramClientAuth(req, res);
   if (!user) return;
   try {
-    const { context, ackMessageIds, ackActionIds } = req.body || {};
+    const { context, ackMessageIds, ackActionIds, clearChat } = req.body || {};
+    if (clearChat === true) {
+      clearConversationForUser(user.uid);
+    }
     if (context && typeof context === 'object') {
       updateUserContext(user.uid, context);
     }

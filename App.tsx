@@ -3842,10 +3842,18 @@ const App: React.FC = () => {
       recentActivitiesSummary: recentActivitiesSummary || undefined,
       powerCurveSummary,
       preferredModel: preferredChatModel,
-      recentMessages: messages
-        .filter(m => m.text && m.text.trim().length > 0)
-        .slice(-12)
-        .map(m => ({ role: m.role, text: m.text.trim(), timestamp: m.timestamp }))
+      recentMessages: isChatLoadingRef.current
+        ? undefined
+        : messages
+            .filter(m => m.text && m.text.trim().length > 0 && !m.isStreaming)
+            .slice(-24)
+            .map(m => ({
+              id: m.id,
+              role: m.role,
+              text: m.text.trim(),
+              timestamp: m.timestamp,
+              source: m.source === 'telegram' ? 'telegram' as const : 'web' as const
+            }))
     };
   }, [
     activities,
@@ -3920,14 +3928,42 @@ const App: React.FC = () => {
 
       const ackMessageIds: string[] = [];
       const ackActionIds: string[] = [];
+      const activeUid = currentUser.uid;
 
-      if (result.messages && result.messages.length > 0) {
-        ackMessageIds.push(...result.messages.map(m => m.id));
-        const activeUid = currentUser.uid;
+      const clearAction = (result.actions || []).find(a => a.type === 'clear_chat');
+      const clearTs = clearAction
+        ? (Number(clearAction.payload) || clearAction.timestamp || Date.now())
+        : 0;
+
+      if (clearAction) {
+        safeSetItem(getChatClearedKey(activeUid), String(clearTs));
+      }
+
+      const incomingMessages = result.messages || [];
+      if (incomingMessages.length > 0) {
+        ackMessageIds.push(...incomingMessages.map(m => m.id));
+      }
+
+      if (clearAction || incomingMessages.length > 0) {
         setMessages(prev => {
-          const existingIds = new Set(prev.map(m => m.id).filter(Boolean));
-          const fresh = result.messages
-            .filter(m => !existingIds.has(m.id))
+          const base = clearAction
+            ? prev.filter(m => (m.timestamp || 0) > clearTs)
+            : prev;
+
+          const existingIds = new Set(base.map(m => m.id).filter(Boolean));
+          const hasMatchingTurn = (target: { id?: string; role: 'user' | 'model'; text: string; timestamp?: number }) => {
+            if (target.id && existingIds.has(target.id)) return true;
+            const normText = target.text.trim();
+            const targetTs = target.timestamp || 0;
+            return base.some(existing =>
+              existing.role === target.role &&
+              existing.text.trim() === normText &&
+              (!targetTs || !existing.timestamp || Math.abs(existing.timestamp - targetTs) <= 15000)
+            );
+          };
+
+          const fresh = incomingMessages
+            .filter(m => (!clearAction || (m.timestamp || 0) > clearTs) && !hasMatchingTurn(m))
             .map(m => ({
               id: m.id,
               role: m.role,
@@ -3935,8 +3971,16 @@ const App: React.FC = () => {
               timestamp: m.timestamp,
               source: 'telegram' as const
             }));
-          if (fresh.length === 0) return prev;
-          const merged = [...prev, ...fresh].slice(-50);
+
+          const didClearChange = Boolean(clearAction && base.length !== prev.length);
+          if (!didClearChange && fresh.length === 0 && !clearAction) {
+            return prev;
+          }
+
+          const merged = [...base, ...fresh]
+            .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+            .slice(-50);
+
           const serialized = JSON.stringify(merged);
           safeSetItem(getChatStorageKey(activeUid), serialized);
           saveUserCloudProfile(activeUid, { chatHistoryJson: serialized }).catch(() => {});
@@ -3997,15 +4041,50 @@ const App: React.FC = () => {
     return () => clearTimeout(debounce);
   }, [currentUser, telegramLinkMeta?.chatId, userGoal, ftp, weeklyBriefing, planContext, suggestion, runTelegramSync]);
 
+  // Push finalized web chat turns to Telegram memory quickly after sending/receiving finishes
+  useEffect(() => {
+    if (!currentUser || !telegramLinkMeta?.chatId || isChatLoading) return;
+    const debounce = setTimeout(() => {
+      if (document.visibilityState === 'visible') {
+        void runTelegramSync(true);
+      }
+    }, 600);
+    return () => clearTimeout(debounce);
+  }, [currentUser, telegramLinkMeta?.chatId, messages, isChatLoading, runTelegramSync]);
+
+  // Sync immediately when opening the Chat tab, returning to the window, or unhiding the tab
   useEffect(() => {
     if (!currentUser || !telegramLinkMeta?.chatId) return;
+    if (activeTab === 'chat' && document.visibilityState === 'visible') {
+      void runTelegramSync(!isChatLoadingRef.current);
+    }
+  }, [currentUser, telegramLinkMeta?.chatId, activeTab, runTelegramSync]);
+
+  useEffect(() => {
+    if (!currentUser || !telegramLinkMeta?.chatId) return;
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runTelegramSync(!isChatLoadingRef.current);
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [currentUser, telegramLinkMeta?.chatId, runTelegramSync]);
+
+  useEffect(() => {
+    if (!currentUser || !telegramLinkMeta?.chatId) return;
+    const pollMs = activeTab === 'chat' ? 3000 : 8000;
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         void runTelegramSync(false);
       }
-    }, 8000);
+    }, pollMs);
     return () => clearInterval(interval);
-  }, [currentUser, telegramLinkMeta?.chatId, runTelegramSync]);
+  }, [currentUser, telegramLinkMeta?.chatId, activeTab, runTelegramSync]);
 
   const renderInsightsContent = (variant: 'modal' | 'inline' = 'modal') => {
     const now = new Date();
@@ -5008,6 +5087,9 @@ const App: React.FC = () => {
                     if (currentUser) {
                       syncToCloud({ chatHistoryJson: '[]' });
                       saveUserCloudProfile(currentUser.uid, { chatHistoryJson: '[]' }).catch(console.error);
+                      if (telegramLinkMeta?.chatId) {
+                        syncTelegramBridge({ clearChat: true }).catch(() => {});
+                      }
                     }
                     setConfirmClear(false);
                   } else {

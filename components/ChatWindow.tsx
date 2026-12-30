@@ -316,12 +316,20 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
       localStorage.removeItem(getChatClearedKey(activeUid));
     }
 
-    const userMsg: ChatMessage = { role: 'user', text: text.trim(), timestamp: Date.now() };
+    const msgNow = Date.now();
+    const userMsg: ChatMessage = {
+      id: `msg_u_${msgNow}_${Math.random().toString(36).slice(2, 7)}`,
+      role: 'user',
+      text: text.trim(),
+      timestamp: msgNow,
+      source: 'web'
+    };
     const emptyModelMsg: ChatMessage = {
       role: 'model',
       text: '',
-      timestamp: Date.now(),
-      id: `msg_${Date.now()}`
+      timestamp: msgNow + 1,
+      id: `msg_m_${msgNow}_${Math.random().toString(36).slice(2, 7)}`,
+      source: 'web'
     };
 
     const baseMessages = messages.filter(m => m.text && m.text.trim().length > 0);

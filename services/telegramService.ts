@@ -57,7 +57,13 @@ export interface TelegramCoachingContextPayload {
   recentActivitiesSummary?: string;
   powerCurveSummary?: string;
   preferredModel?: string;
-  recentMessages?: { role: 'user' | 'model'; text: string; timestamp?: number }[];
+  recentMessages?: {
+    id?: string;
+    role: 'user' | 'model';
+    text: string;
+    timestamp?: number;
+    source?: 'web' | 'telegram';
+  }[];
 }
 
 export interface TelegramSyncedMessage {
@@ -70,7 +76,7 @@ export interface TelegramSyncedMessage {
 
 export interface TelegramPendingAction {
   id: string;
-  type: 'update_plan' | 'add_workout';
+  type: 'update_plan' | 'add_workout' | 'clear_chat';
   payload: string;
   timestamp: number;
 }
@@ -144,6 +150,7 @@ export async function syncTelegramBridge(params: {
   context?: TelegramCoachingContextPayload;
   ackMessageIds?: string[];
   ackActionIds?: string[];
+  clearChat?: boolean;
 }): Promise<TelegramSyncResponse> {
   return telegramRequest('/api/telegram/sync', 'POST', params);
 }
