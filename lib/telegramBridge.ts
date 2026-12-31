@@ -376,9 +376,9 @@ export function sanitizeCoachingContext(raw: any): TelegramCoachingContext {
   safe.tomorrowDateStr = sanitizeString(raw.tomorrowDateStr, 20);
   safe.yesterdayDateStr = sanitizeString(raw.yesterdayDateStr, 20);
   safe.timezone = sanitizeString(raw.timezone, 64);
-  safe.todayActivitiesSummary = sanitizeString(raw.todayActivitiesSummary, 1500);
-  safe.todayPlannedSummary = sanitizeString(raw.todayPlannedSummary, 1500);
-  safe.upcomingPlanSummary = sanitizeString(raw.upcomingPlanSummary, 3500);
+  safe.todayActivitiesSummary = sanitizeString(raw.todayActivitiesSummary, 1600);
+  safe.todayPlannedSummary = sanitizeString(raw.todayPlannedSummary, 2400);
+  safe.upcomingPlanSummary = sanitizeString(raw.upcomingPlanSummary, 6000);
   safe.activePlanDirectivesSummary = sanitizeString(raw.activePlanDirectivesSummary, 2500);
   safe.yesterdaySummary = sanitizeString(raw.yesterdaySummary, 1500);
   safe.recentActivitiesSummary = sanitizeString(raw.recentActivitiesSummary, 4000);

@@ -577,6 +577,7 @@ const App: React.FC = () => {
   const [telegramLinkMeta, setTelegramLinkMeta] = useState<TelegramLinkMetadata | null>(null);
   const telegramHydratedRef = useRef<string | null>(null);
   const telegramSyncInFlightRef = useRef(false);
+  const telegramPendingContextSyncRef = useRef(false);
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [llmStatusLoading, setLlmStatusLoading] = useState(false);
   const [llmStatusError, setLlmStatusError] = useState<string | null>(null);
@@ -3785,19 +3786,70 @@ const App: React.FC = () => {
         }).join('; ')
       : 'REST DAY (0 TSS)';
 
-    const todayPlannedItem = ridesSections.sortedTodayItems.find(i => i.type === 'today_suggested')?.dayData;
-    const todayPlannedSummary = todayPlannedItem
-      ? `${todayPlannedItem.focus} (${formatDurationDisplay(todayPlannedItem.duration_target)}, ${todayPlannedItem.intensity}, ~${todayPlannedItem.load_target} TSS) — ${todayPlannedItem.why || ''}`
+    const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayPlannedItems = ridesSections.sortedTodayItems
+      .filter(i => i.type === 'today_suggested' && i.dayData)
+      .map(i => i.dayData!);
+
+    const todayPlannedSummary = todayPlannedItems.length > 0
+      ? todayPlannedItems.map(item => {
+          const isRest = item.intensity === 'Rest' || (item.duration_target || 0) <= 0;
+          return isRest
+            ? `Rest Day — ${item.why || 'Dedicated rest for recovery'}`
+            : `${item.focus} (${formatDurationDisplay(item.duration_target)}, ${item.intensity}, ~${item.load_target} TSS)${item.why ? ` — ${item.why}` : ''}`;
+        }).join('\n')
       : currentWorkout
         ? `${currentWorkout.title} (${currentWorkout.duration_minutes}m, ${currentWorkout.intensity}, ~${currentWorkout.tss || 0} TSS) — ${currentWorkout.description}`
         : 'No specific planned workout for today.';
 
-    const upcomingPlanSummary = (weeklyBriefing?.days || [])
-      .slice(0, 7)
-      .map(d => {
-        const isRest = d.intensity === 'Rest' || (d.duration_target || 0) <= 0;
-        return `• ${d.day}: ${isRest ? 'Rest Day' : `${formatDurationDisplay(d.duration_target)} ${d.focus} (${d.intensity}, ~${d.load_target} TSS)`}`;
-      })
+    const rawDays = weeklyBriefing?.days || [];
+    const dayOffsets: number[] = [];
+    let currentOffset = 0;
+    let prevDayStr = '';
+    rawDays.forEach((d, idx) => {
+      if (idx > 0) {
+        const curNorm = (d.day || '').trim().toLowerCase();
+        const prevNorm = prevDayStr.trim().toLowerCase();
+        if (curNorm !== prevNorm) {
+          currentOffset += 1;
+        }
+      }
+      dayOffsets.push(currentOffset);
+      prevDayStr = d.day || '';
+    });
+
+    const upcomingEntries: { offset: number; idx: number; line: string }[] = [];
+    rawDays.forEach((d, idx) => {
+      const parsedDate = parseBriefingDayDate(d.day, todayMidnight);
+      let targetDate: Date;
+      let offset: number;
+      if (parsedDate) {
+        targetDate = parsedDate;
+        offset = Math.round((targetDate.getTime() - todayMidnight.getTime()) / 86400000);
+      } else {
+        offset = dayOffsets[idx];
+        targetDate = new Date(todayMidnight);
+        targetDate.setDate(todayMidnight.getDate() + offset);
+      }
+      if (offset < 0 || offset > 21) return;
+
+      const dateIso = toLocalDateStr(targetDate);
+      const dayTag = offset === 0 ? ' (TODAY)' : offset === 1 ? ' (TOMORROW)' : '';
+      const isRest = d.intensity === 'Rest' || (d.duration_target || 0) <= 0;
+      const detail = isRest
+        ? 'Rest Day'
+        : `${formatDurationDisplay(d.duration_target)} ${d.focus} (${d.intensity}, ~${d.load_target} TSS)${d.why ? ` — ${d.why}` : ''}`;
+      upcomingEntries.push({
+        offset,
+        idx,
+        line: `• ${d.day}${dayTag} [${dateIso}]: ${detail}`
+      });
+    });
+
+    upcomingEntries.sort((a, b) => (a.offset - b.offset) || (a.idx - b.idx));
+    const upcomingPlanSummary = upcomingEntries
+      .slice(0, 24)
+      .map(e => e.line)
       .join('\n');
 
     const recentActivitiesSummary = [...(activities || [])]
@@ -3920,11 +3972,21 @@ const App: React.FC = () => {
   }, [currentUser]);
 
   const runTelegramSync = useCallback(async (includeContext = true) => {
-    if (!currentUser || telegramSyncInFlightRef.current) return;
+    if (!currentUser) return;
+    if (telegramSyncInFlightRef.current) {
+      if (includeContext) {
+        telegramPendingContextSyncRef.current = true;
+      }
+      return;
+    }
     telegramSyncInFlightRef.current = true;
     try {
       const payload = includeContext ? buildTelegramContextPayload() : undefined;
       const result = await syncTelegramBridge({ context: payload });
+
+      if (result.linked && result.link && !telegramLinkMeta?.chatId) {
+        setTelegramLinkMeta(result.link);
+      }
 
       const ackMessageIds: string[] = [];
       const ackActionIds: string[] = [];
@@ -4006,8 +4068,16 @@ const App: React.FC = () => {
       // Quietly ignore transient background sync failures
     } finally {
       telegramSyncInFlightRef.current = false;
+      if (telegramPendingContextSyncRef.current) {
+        telegramPendingContextSyncRef.current = false;
+        setTimeout(() => {
+          if (document.visibilityState === 'visible') {
+            void runTelegramSync(true);
+          }
+        }, 50);
+      }
     }
-  }, [currentUser, buildTelegramContextPayload, handleAddWorkoutFromChat, handleAddTweakFromApp]);
+  }, [currentUser, telegramLinkMeta?.chatId, buildTelegramContextPayload, handleAddWorkoutFromChat, handleAddTweakFromApp]);
 
   // Hydrate server Telegram bridge when signed in and link metadata is available
   useEffect(() => {
@@ -4019,7 +4089,12 @@ const App: React.FC = () => {
     if (telegramHydratedRef.current === hydrateKey) return;
     telegramHydratedRef.current = hydrateKey;
     hydrateTelegramBridge(telegramLinkMeta, buildTelegramContextPayload())
-      .then(snap => setTelegramStatus(snap))
+      .then(snap => {
+        setTelegramStatus(snap);
+        if (snap?.linked && snap.link && !telegramLinkMeta?.chatId) {
+          setTelegramLinkMeta(snap.link);
+        }
+      })
       .catch(() => {});
   }, [currentUser, telegramLinkMeta, buildTelegramContextPayload]);
 
@@ -4030,16 +4105,30 @@ const App: React.FC = () => {
     }
   }, [activeTab, settingsView, refreshTelegramStatus]);
 
-  // Keep Telegram context fresh (debounced) & poll for new Telegram messages while visible
+  // Keep Telegram training plan & coaching context fresh shortly after any plan/activity/profile update
   useEffect(() => {
     if (!currentUser || !telegramLinkMeta?.chatId) return;
     const debounce = setTimeout(() => {
       if (document.visibilityState === 'visible') {
         void runTelegramSync(true);
       }
-    }, 2000);
+    }, 500);
     return () => clearTimeout(debounce);
-  }, [currentUser, telegramLinkMeta?.chatId, userGoal, ftp, weeklyBriefing, planContext, suggestion, runTelegramSync]);
+  }, [
+    currentUser,
+    telegramLinkMeta?.chatId,
+    userGoal,
+    ftp,
+    weeklyBriefing,
+    generatedWeeks,
+    planContext,
+    suggestion,
+    activities,
+    trainingMode,
+    trainingMethodology,
+    supplementaryDisciplines,
+    runTelegramSync
+  ]);
 
   // Push finalized web chat turns to Telegram memory quickly after sending/receiving finishes
   useEffect(() => {
