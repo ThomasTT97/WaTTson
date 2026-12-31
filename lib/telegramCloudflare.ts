@@ -115,6 +115,7 @@ export interface TelegramStatusResponse {
     deepLink: string | null;
   } | null;
   contextUpdatedAt: number | null;
+  contextPlanPreview?: string | null;
   queuedMessageCount: number;
 }
 
@@ -899,6 +900,7 @@ export async function getTelegramStatusForUserCf(
       : null,
     pendingPairing,
     contextUpdatedAt: ctx?.updatedAt || null,
+    contextPlanPreview: ctx?.upcomingPlanSummary ? ctx.upcomingPlanSummary.slice(0, 2000) : null,
     queuedMessageCount: queuedCount
   };
 }
@@ -1243,14 +1245,28 @@ export async function processTelegramUpdateCf(
   const buffer = Array.isArray(rawBuf) ? rawBuf : [];
   const lastClearedAt = lastClearedRaw ? Number(lastClearedRaw) || 0 : 0;
 
-  const historyTurns = buffer.slice(-MAX_CONTEXT_MESSAGES).map(turn => ({
-    role: turn.role === 'model' ? 'model' : 'user',
-    parts: [{ text: turn.text }]
-  }));
+  const isPlanCheckQuery = (text: string): boolean =>
+    /\b(laatste\s*versie|check\s+(?:de\s+)?(?:laatste|huidige|nieuwe)|huidig(?:e)?\s+(?:plan|schema)|trainingsplan|weekschema|schema|planning|upcoming|schedule|latest\s+(?:plan|version)|current\s+plan|what(?:'s| is)\s+my\s+(?:plan|week|schedule)|wat\s+is\s+mijn\s+(?:plan|schema|week|planning))\b/i.test(text);
 
-  const promptUserText =
-    historyTurns.length > 0 && ctx?.upcomingPlanSummary
-      ? `[Live schedule reminder: answer any schedule/plan questions strictly using the live UPCOMING TRAINING PLAN in the system prompt (synced ${formatContextSyncTime(ctx.updatedAt, ctx.timezone)}), NOT any older schedule from earlier chat turns.]\n\n${rawText}`
+  const planLookup = isPlanCheckQuery(rawText);
+  const historyTurns = planLookup
+    ? []
+    : buffer.slice(-MAX_CONTEXT_MESSAGES).map(turn => ({
+        role: turn.role === 'model' ? 'model' : 'user',
+        parts: [{ text: turn.text }]
+      }));
+
+  const syncStamp = formatContextSyncTime(ctx?.updatedAt, ctx?.timezone);
+  const promptUserText = planLookup && ctx?.upcomingPlanSummary
+    ? [
+        `[AUTHORITATIVE LIVE SCHEDULE SNAPSHOT — synced ${syncStamp}. Reply strictly from this exact schedule, do not alter or invent any workouts:]`,
+        ctx.todayActivitiesSummary ? `Today completed: ${ctx.todayActivitiesSummary}` : '',
+        ctx.todayPlannedSummary ? `Today planned: ${ctx.todayPlannedSummary}` : '',
+        `Upcoming:\n${ctx.upcomingPlanSummary}`,
+        `\nAthlete message: ${rawText}`
+      ].filter(Boolean).join('\n')
+    : historyTurns.length > 0 && ctx?.upcomingPlanSummary
+      ? `[Live schedule reminder: answer any schedule/plan questions strictly using the live UPCOMING TRAINING PLAN in the system prompt (synced ${syncStamp}), NOT any older schedule from earlier chat turns.]\n\n${rawText}`
       : rawText;
 
   const contents = [

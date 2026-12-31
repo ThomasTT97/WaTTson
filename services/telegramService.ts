@@ -36,6 +36,7 @@ export interface TelegramStatusSnapshot {
     deepLink: string | null;
   } | null;
   contextUpdatedAt: number | null;
+  contextPlanPreview?: string | null;
   queuedMessageCount: number;
 }
 

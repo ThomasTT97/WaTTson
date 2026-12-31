@@ -544,6 +544,47 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
         </div>
       )}
 
+      {/* Webhook Origin Mismatch Warning (e.g. viewing AI Studio preview while webhook points to Cloudflare Pages) */}
+      {status?.webhookUrl && typeof window !== 'undefined' && (() => {
+        try {
+          const whOrigin = new URL(status.webhookUrl).origin;
+          if (whOrigin !== window.location.origin) {
+            return (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start gap-2.5 text-xs text-amber-200">
+                <AlertCircle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">
+                  Your active Telegram webhook points to <code className="font-mono text-amber-100">{whOrigin}</code>, but you are currently viewing <code className="font-mono text-amber-100">{window.location.origin}</code>. Changes synced here are NOT sent to that webhook&apos;s storage — open <strong>{whOrigin}</strong> (after deploying) and press <strong>Sync Context Now</strong> there.
+                </span>
+              </div>
+            );
+          }
+        } catch {}
+        return null;
+      })()}
+
+      {/* Synced Plan Preview */}
+      {isLinked && (
+        <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Synced Plan Stored for Telegram
+            </span>
+            <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+              {status?.contextUpdatedAt ? formatRelative(status.contextUpdatedAt) : 'Not synced yet'}
+            </span>
+          </div>
+          {status?.contextPlanPreview ? (
+            <pre className="text-[11px] leading-relaxed text-slate-300 font-mono whitespace-pre-wrap break-words bg-black/25 border border-white/[0.05] rounded-xl p-3 max-h-48 overflow-y-auto custom-scrollbar">
+              {status.contextPlanPreview}
+            </pre>
+          ) : (
+            <p className="text-[11px] text-amber-300/90">
+              No upcoming plan is currently stored for Telegram on this server. Click <strong>Sync Context Now</strong> above after your plan loads.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Quick Commands Guide */}
       <div className="bg-white/[0.02] border border-white/[0.07] rounded-2xl p-4 space-y-2">
         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Telegram Commands</span>

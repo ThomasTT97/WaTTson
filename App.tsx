@@ -4036,11 +4036,14 @@ const App: React.FC = () => {
     }
   }, [currentUser]);
 
-  const runTelegramSync = useCallback(async (includeContext = true) => {
+  const runTelegramSync = useCallback(async (includeContext = true, throwOnError = false) => {
     if (!currentUser) return;
     if (telegramSyncInFlightRef.current) {
       if (includeContext) {
         telegramPendingContextSyncRef.current = true;
+      }
+      if (throwOnError) {
+        throw new Error('A Telegram sync is already in progress. Please try again in a second.');
       }
       return;
     }
@@ -4129,7 +4132,10 @@ const App: React.FC = () => {
       if (ackMessageIds.length > 0 || ackActionIds.length > 0) {
         await syncTelegramBridge({ ackMessageIds, ackActionIds }).catch(() => {});
       }
-    } catch {
+    } catch (err) {
+      if (throwOnError) {
+        throw err;
+      }
       // Quietly ignore transient background sync failures
     } finally {
       telegramSyncInFlightRef.current = false;
@@ -6686,7 +6692,7 @@ const App: React.FC = () => {
                     onRefresh={refreshTelegramStatus}
                     onLinkConfirmed={handleTelegramLinkConfirmed}
                     onUnlinked={handleTelegramUnlinked}
-                    onSyncNow={() => runTelegramSync(true)}
+                    onSyncNow={() => runTelegramSync(true, true)}
                   />
                 )}
 
