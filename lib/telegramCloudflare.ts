@@ -903,12 +903,31 @@ export async function getTelegramStatusForUserCf(
   };
 }
 
+function formatContextSyncTime(updatedAt?: number, timezone?: string): string {
+  if (!updatedAt || !Number.isFinite(updatedAt)) return 'Unknown';
+  try {
+    return new Date(updatedAt).toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      ...(timezone ? { timeZone: timezone } : {})
+    });
+  } catch {
+    return new Date(updatedAt).toISOString();
+  }
+}
+
 function buildTodaySummary(ctx: TelegramCoachingContext | null): string {
   if (!ctx) {
     return 'I do not have your latest training snapshot yet. Open the waTTson web app once to sync your data, then ask again!';
   }
   const lines: string[] = [];
   lines.push(`Today (${ctx.dayLabel || ctx.todayIso || 'Current day'})`);
+  if (ctx.updatedAt) {
+    lines.push(`Synced: ${formatContextSyncTime(ctx.updatedAt, ctx.timezone)}`);
+  }
   if (ctx.readiness !== undefined || ctx.recentLoad !== undefined || ctx.ftp !== undefined) {
     const metrics = [
       ctx.ftp ? `FTP ${ctx.ftp}W` : '',
@@ -927,7 +946,8 @@ function buildWeekSummary(ctx: TelegramCoachingContext | null): string {
   if (!ctx || !ctx.upcomingPlanSummary) {
     return 'No upcoming weekly plan synced yet. Open waTTson in your browser to generate or sync your weekly plan.';
   }
-  return `Upcoming Training Plan\n\n${ctx.upcomingPlanSummary}`;
+  const syncLine = ctx.updatedAt ? ` (Synced ${formatContextSyncTime(ctx.updatedAt, ctx.timezone)})` : '';
+  return `Upcoming Training Plan${syncLine}\n\n${ctx.upcomingPlanSummary}`;
 }
 
 function buildTelegramSystemPrompt(ctx: TelegramCoachingContext | null): string {
@@ -937,10 +957,12 @@ function buildTelegramSystemPrompt(ctx: TelegramCoachingContext | null): string 
   const mode = (ctx?.trainingMode || 'cycling').toUpperCase();
   const methodology = (ctx?.methodology || 'polarized').toUpperCase();
   const supp = ctx?.supplementaryDisciplines?.length ? ctx.supplementaryDisciplines.join(', ') : 'None';
+  const syncStamp = formatContextSyncTime(ctx?.updatedAt, ctx?.timezone);
 
   return `You are waTTson, an elite, direct, scientifically grounded endurance & cycling coach chatting with the athlete via Telegram.
 
 CURRENT DATE: ${dayLabel} (ISO: ${todayIso})${ctx?.tomorrowDateStr ? ` | Tomorrow: ${ctx.tomorrowDateStr}` : ''}${ctx?.yesterdayDateStr ? ` | Yesterday: ${ctx.yesterdayDateStr}` : ''}${ctx?.timezone ? ` | TZ: ${ctx.timezone}` : ''}.
+LIVE APP SNAPSHOT SYNCED AT: ${syncStamp}.
 
 ATHLETE PROFILE:
 - Goal: "${ctx?.goal || 'Improve cycling performance'}"
@@ -948,15 +970,15 @@ ATHLETE PROFILE:
 - FTP: ${ctx?.ftp ? `${ctx.ftp}W` : 'Unknown'} | Readiness: ${ctx?.readiness !== undefined ? `${ctx.readiness > 10 ? Math.round(ctx.readiness / 10) : Math.round(ctx.readiness)}/10` : 'N/A'} | 7d Load: ${ctx?.recentLoad !== undefined ? `${Math.round(ctx.recentLoad)} TSS` : 'N/A'}
 - CTL: ${ctx?.ctl ?? 'N/A'} | ATL: ${ctx?.atl ?? 'N/A'} | Form (TSB): ${ctx?.form ?? 'N/A'}
 
-TODAY'S COMPLETED SESSIONS:
+TODAY'S COMPLETED SESSIONS (LIVE AUTHORITATIVE DATA):
 ${ctx?.todayActivitiesSummary || '0 activities logged today.'}
 
-TODAY'S PLANNED SESSION:
+TODAY'S PLANNED SESSION (LIVE AUTHORITATIVE DATA):
 ${ctx?.todayPlannedSummary || 'No specific workout scheduled today.'}
 
-UPCOMING TRAINING PLAN:
+UPCOMING TRAINING PLAN (LIVE AUTHORITATIVE SCHEDULE FROM WATTson APP — ALWAYS TRUST THIS OVER CHAT HISTORY OR DIRECTIVES):
 ${ctx?.upcomingPlanSummary || 'No weekly plan synced yet.'}
-${ctx?.activePlanDirectivesSummary ? `\nACTIVE SCHEDULE DIRECTIVES:\n${ctx.activePlanDirectivesSummary}` : ''}
+${ctx?.activePlanDirectivesSummary ? `\nRECENT SCHEDULE REQUEST NOTES (for background only — UPCOMING TRAINING PLAN above already reflects all applied edits, replacements, and removals and ALWAYS wins if anything conflicts):\n${ctx.activePlanDirectivesSummary}` : ''}
 
 YESTERDAY:
 ${ctx?.yesterdaySummary || 'No session logged yesterday.'}
@@ -968,8 +990,9 @@ POWER CURVE / RECORDS:
 ${ctx?.powerCurveSummary || 'Not synced yet.'}
 
 TELEGRAM CHAT RULES:
+- AUTHORITATIVE PLAN RULE: When the athlete asks for their latest/current training plan, schedule, or upcoming workouts (e.g., "check laatste versie", "wat is mijn schema", "/week"), ALWAYS read strictly from TODAY'S COMPLETED SESSIONS, TODAY'S PLANNED SESSION, and UPCOMING TRAINING PLAN above. NEVER copy, repeat, or rely on older schedules mentioned in previous conversation messages if they differ from the live UPCOMING TRAINING PLAN above.
 - Keep responses punchy, crisp, and Telegram-friendly (plain text or simple bullets with "•", NO markdown headings like ###, NO bold asterisks).
-- Aim for 30-80 words unless the user asks for full detail.
+- Aim for 30-80 words unless the user asks for full detail (or when listing the full weekly schedule).
 - Lead immediately with the exact numbers and coaching takeaway.
 - Support Dutch (Nederlands) natively: reply in Dutch if the athlete writes in Dutch.
 - If the athlete asks to schedule/change a workout for today or an upcoming day, apply it and append the hidden tag at the very end: [UPDATE_PLAN: English technical directive with duration and workout type].
@@ -1225,9 +1248,14 @@ export async function processTelegramUpdateCf(
     parts: [{ text: turn.text }]
   }));
 
+  const promptUserText =
+    historyTurns.length > 0 && ctx?.upcomingPlanSummary
+      ? `[Live schedule reminder: answer any schedule/plan questions strictly using the live UPCOMING TRAINING PLAN in the system prompt (synced ${formatContextSyncTime(ctx.updatedAt, ctx.timezone)}), NOT any older schedule from earlier chat turns.]\n\n${rawText}`
+      : rawText;
+
   const contents = [
     ...historyTurns,
-    { role: 'user', parts: [{ text: rawText }] }
+    { role: 'user', parts: [{ text: promptUserText }] }
   ];
 
   let replyRaw = '';

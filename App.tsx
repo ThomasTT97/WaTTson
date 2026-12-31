@@ -3791,17 +3791,74 @@ const App: React.FC = () => {
       .filter(i => i.type === 'today_suggested' && i.dayData)
       .map(i => i.dayData!);
 
+    const formatBriefingDayDetail = (d: WeeklyBriefing['days'][number]) => {
+      const isRest =
+        d.intensity === 'Rest' ||
+        (d.focus || '').toLowerCase().includes('rest') ||
+        (d.duration_target || 0) <= 0;
+      if (isRest) {
+        return `Rest Day${d.why ? ` — ${d.why}` : ''}`;
+      }
+      return `${formatDurationDisplay(d.duration_target)} ${d.focus} (${d.intensity}, ~${d.load_target} TSS)${d.why ? ` — ${d.why}` : ''}`;
+    };
+
     const todayPlannedSummary = todayPlannedItems.length > 0
       ? todayPlannedItems.map(item => {
-          const isRest = item.intensity === 'Rest' || (item.duration_target || 0) <= 0;
+          const isRest =
+            item.intensity === 'Rest' ||
+            (item.focus || '').toLowerCase().includes('rest') ||
+            (item.duration_target || 0) <= 0;
           return isRest
             ? `Rest Day — ${item.why || 'Dedicated rest for recovery'}`
             : `${item.focus} (${formatDurationDisplay(item.duration_target)}, ${item.intensity}, ~${item.load_target} TSS)${item.why ? ` — ${item.why}` : ''}`;
         }).join('\n')
-      : currentWorkout
-        ? `${currentWorkout.title} (${currentWorkout.duration_minutes}m, ${currentWorkout.intensity}, ~${currentWorkout.tss || 0} TSS) — ${currentWorkout.description}`
-        : 'No specific planned workout for today.';
+      : todayActuals.length > 0
+        ? `Today's training completed (${todayActivitiesSummary}). No further workouts planned today.`
+        : currentWorkout
+          ? `${currentWorkout.title} (${currentWorkout.duration_minutes}m, ${currentWorkout.intensity}, ~${currentWorkout.tss || 0} TSS) — ${currentWorkout.description}`
+          : 'No specific planned workout for today.';
 
+    // Build Days 0..+7 directly from ridesSections so Telegram matches the Upcoming Plan UI 1:1
+    const upcomingLines: string[] = [];
+    const coveredDates = new Set<string>([todayIso, tomorrowIso]);
+
+    if (todayActuals.length > 0) {
+      upcomingLines.push(`• ${chatContextSummary.dayLabel} (TODAY) [${todayIso}]: COMPLETED — ${todayActivitiesSummary}`);
+    }
+    todayPlannedItems.forEach(item => {
+      upcomingLines.push(`• ${chatContextSummary.dayLabel} (TODAY, Planned) [${todayIso}]: ${formatBriefingDayDetail(item)}`);
+    });
+
+    const tomorrowChronological = [...ridesSections.sortedTomorrowItems].sort((a, b) => {
+      const aAdd = a.dayData?.isAdditionalSession ? 1 : 0;
+      const bAdd = b.dayData?.isAdditionalSession ? 1 : 0;
+      if (aAdd !== bAdd) return aAdd - bAdd;
+      return (a.sessionIdx ?? 0) - (b.sessionIdx ?? 0);
+    });
+    tomorrowChronological.forEach(item => {
+      if (!item.dayData) return;
+      const label = item.date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+      upcomingLines.push(`• ${label} (TOMORROW) [${tomorrowIso}]: ${formatBriefingDayDetail(item.dayData)}`);
+    });
+
+    // ridesSections.sortedFutureItems is sorted descending for UI display; sort ascending chronologically for Telegram
+    const futureChronological = [...ridesSections.sortedFutureItems].sort((a, b) => {
+      const dateDiff = a.date.getTime() - b.date.getTime();
+      if (dateDiff !== 0) return dateDiff;
+      const aAdd = a.dayData?.isAdditionalSession ? 1 : 0;
+      const bAdd = b.dayData?.isAdditionalSession ? 1 : 0;
+      if (aAdd !== bAdd) return aAdd - bAdd;
+      return (a.sessionIdx ?? 0) - (b.sessionIdx ?? 0);
+    });
+    futureChronological.forEach(item => {
+      if (!item.dayData) return;
+      const dateIso = toLocalDateStr(item.date);
+      coveredDates.add(dateIso);
+      const label = item.date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+      upcomingLines.push(`• ${label} [${dateIso}]: ${formatBriefingDayDetail(item.dayData)}`);
+    });
+
+    // Include any further days (offset +8..+21) from weeklyBriefing beyond the 7-day Upcoming Plan card window
     const rawDays = weeklyBriefing?.days || [];
     const dayOffsets: number[] = [];
     let currentOffset = 0;
@@ -3818,7 +3875,7 @@ const App: React.FC = () => {
       prevDayStr = d.day || '';
     });
 
-    const upcomingEntries: { offset: number; idx: number; line: string }[] = [];
+    const extraUpcomingEntries: { offset: number; idx: number; line: string }[] = [];
     rawDays.forEach((d, idx) => {
       const parsedDate = parseBriefingDayDate(d.day, todayMidnight);
       let targetDate: Date;
@@ -3831,26 +3888,34 @@ const App: React.FC = () => {
         targetDate = new Date(todayMidnight);
         targetDate.setDate(todayMidnight.getDate() + offset);
       }
-      if (offset < 0 || offset > 21) return;
-
+      if (offset <= 7 || offset > 21) return;
       const dateIso = toLocalDateStr(targetDate);
-      const dayTag = offset === 0 ? ' (TODAY)' : offset === 1 ? ' (TOMORROW)' : '';
-      const isRest = d.intensity === 'Rest' || (d.duration_target || 0) <= 0;
-      const detail = isRest
-        ? 'Rest Day'
-        : `${formatDurationDisplay(d.duration_target)} ${d.focus} (${d.intensity}, ~${d.load_target} TSS)${d.why ? ` — ${d.why}` : ''}`;
-      upcomingEntries.push({
+      if (coveredDates.has(dateIso)) return;
+      const label = targetDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+      extraUpcomingEntries.push({
         offset,
         idx,
-        line: `• ${d.day}${dayTag} [${dateIso}]: ${detail}`
+        line: `• ${label} [${dateIso}]: ${formatBriefingDayDetail(d)}`
       });
     });
 
-    upcomingEntries.sort((a, b) => (a.offset - b.offset) || (a.idx - b.idx));
-    const upcomingPlanSummary = upcomingEntries
-      .slice(0, 24)
-      .map(e => e.line)
-      .join('\n');
+    extraUpcomingEntries.sort((a, b) => (a.offset - b.offset) || (a.idx - b.idx));
+    extraUpcomingEntries.forEach(e => upcomingLines.push(e.line));
+
+    const upcomingPlanSummary = upcomingLines.slice(0, 26).join('\n');
+
+    // Format active directives as clean human-readable bullets rather than raw JSON (which can confuse or get truncated)
+    let activePlanDirectivesSummary: string | undefined;
+    if (planContext) {
+      const parsedDirs = parsePlanDirectives(planContext);
+      const { active } = pruneExpiredDirectives(parsedDirs, todayIso);
+      if (active.length > 0) {
+        activePlanDirectivesSummary = active
+          .slice(-10)
+          .map(d => `• "${d.text}" (requested ${d.requestedAt})`)
+          .join('\n');
+      }
+    }
 
     const recentActivitiesSummary = [...(activities || [])]
       .filter(isCompletedWorkoutActivity)
@@ -3889,7 +3954,7 @@ const App: React.FC = () => {
       todayActivitiesSummary,
       todayPlannedSummary,
       upcomingPlanSummary: upcomingPlanSummary || undefined,
-      activePlanDirectivesSummary: planContext || undefined,
+      activePlanDirectivesSummary,
       yesterdaySummary,
       recentActivitiesSummary: recentActivitiesSummary || undefined,
       powerCurveSummary,
@@ -4071,9 +4136,7 @@ const App: React.FC = () => {
       if (telegramPendingContextSyncRef.current) {
         telegramPendingContextSyncRef.current = false;
         setTimeout(() => {
-          if (document.visibilityState === 'visible') {
-            void runTelegramSync(true);
-          }
+          void runTelegramSync(true);
         }, 50);
       }
     }
@@ -4105,14 +4168,13 @@ const App: React.FC = () => {
     }
   }, [activeTab, settingsView, refreshTelegramStatus]);
 
-  // Keep Telegram training plan & coaching context fresh shortly after any plan/activity/profile update
+  // Keep Telegram training plan & coaching context fresh immediately after any plan/activity/profile update
+  // (do not gate on visibilityState === 'visible' so switching to Telegram right after an edit still pushes the new plan!)
   useEffect(() => {
     if (!currentUser || !telegramLinkMeta?.chatId) return;
     const debounce = setTimeout(() => {
-      if (document.visibilityState === 'visible') {
-        void runTelegramSync(true);
-      }
-    }, 500);
+      void runTelegramSync(true);
+    }, 250);
     return () => clearTimeout(debounce);
   }, [
     currentUser,
@@ -4120,6 +4182,8 @@ const App: React.FC = () => {
     userGoal,
     ftp,
     weeklyBriefing,
+    ridesSections,
+    currentDateKey,
     generatedWeeks,
     planContext,
     suggestion,
@@ -4134,10 +4198,8 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!currentUser || !telegramLinkMeta?.chatId || isChatLoading) return;
     const debounce = setTimeout(() => {
-      if (document.visibilityState === 'visible') {
-        void runTelegramSync(true);
-      }
-    }, 600);
+      void runTelegramSync(true);
+    }, 400);
     return () => clearTimeout(debounce);
   }, [currentUser, telegramLinkMeta?.chatId, messages, isChatLoading, runTelegramSync]);
 
