@@ -88,11 +88,28 @@ export interface TelegramPendingAction {
   timestamp: number;
 }
 
+export interface TelegramRideFeedbackPayload {
+  activityId: string;
+  name: string;
+  dateStr: string;
+  durationText?: string;
+  distanceKm?: number;
+  avgWatts?: number;
+  npWatts?: number;
+  avgHr?: number;
+  tss?: number;
+  summary: string;
+  goalContribution?: string;
+  oneThingToImprove?: string;
+}
+
 export interface TelegramSyncResponse {
   linked: boolean;
   link: TelegramLinkMetadata | null;
   messages: TelegramSyncedMessage[];
   actions: TelegramPendingAction[];
+  planNotified?: boolean;
+  rideFeedbackNotified?: boolean;
 }
 
 const APP_ID = 'c1b22b2d-9717-465e-bcf5-f44e5221095e';
@@ -158,6 +175,9 @@ export async function syncTelegramBridge(params: {
   ackMessageIds?: string[];
   ackActionIds?: string[];
   clearChat?: boolean;
+  notifyPlanUpdate?: boolean;
+  planChangeSummary?: string;
+  rideFeedback?: TelegramRideFeedbackPayload;
 }): Promise<TelegramSyncResponse> {
   return telegramRequest('/api/telegram/sync', 'POST', params);
 }

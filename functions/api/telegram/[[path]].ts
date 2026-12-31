@@ -17,6 +17,8 @@ import {
   getTelegramStatusForUserCf,
   getUserLinkCf,
   hydrateUserLinkCf,
+  notifyTelegramPlanUpdateCf,
+  notifyTelegramRideFeedbackCf,
   processTelegramUpdateCf,
   sendTelegramMessageCf,
   unlinkUserCf,
@@ -234,12 +236,34 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
     try {
       const body = (await readJsonBody(request)) || {};
-      const { context: coachCtx, ackMessageIds, ackActionIds, clearChat } = body;
+      const { context: coachCtx, ackMessageIds, ackActionIds, clearChat, notifyPlanUpdate, planChangeSummary, rideFeedback } = body;
       if (clearChat === true) {
         await clearConversationForUserCf(kv, user.uid);
       }
+      let planNotified = false;
       if (coachCtx && typeof coachCtx === 'object') {
-        await updateUserContextCf(kv, user.uid, coachCtx);
+        const { context: updatedCtx, planChanged } = await updateUserContextCf(kv, user.uid, coachCtx);
+        if (notifyPlanUpdate === true && planChanged) {
+          try {
+            planNotified = await notifyTelegramPlanUpdateCf(
+              env,
+              kv,
+              user.uid,
+              updatedCtx,
+              typeof planChangeSummary === 'string' ? planChangeSummary : undefined
+            );
+          } catch (notifyErr: any) {
+            console.error('[Telegram CF Sync] Plan update push failed:', notifyErr?.message || notifyErr);
+          }
+        }
+      }
+      let rideFeedbackNotified = false;
+      if (rideFeedback && typeof rideFeedback === 'object') {
+        try {
+          rideFeedbackNotified = await notifyTelegramRideFeedbackCf(env, kv, user.uid, rideFeedback);
+        } catch (rideErr: any) {
+          console.error('[Telegram CF Sync] Ride feedback push failed:', rideErr?.message || rideErr);
+        }
       }
       const drained = await drainQueuedUpdatesForUserCf(kv, user.uid, ackMessageIds, ackActionIds);
       const link = await getUserLinkCf(kv, user.uid);
@@ -254,7 +278,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
             }
           : null,
         messages: drained.messages,
-        actions: drained.actions
+        actions: drained.actions,
+        planNotified,
+        rideFeedbackNotified
       }, 200);
     } catch (err: any) {
       return jsonResponse({ error: err?.message || 'Failed to sync with Telegram bridge.' }, 500);

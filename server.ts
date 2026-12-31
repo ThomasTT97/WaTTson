@@ -18,6 +18,8 @@ import {
   getTelegramStatusForUser,
   getUserLink,
   hydrateUserLink,
+  notifyTelegramPlanUpdate,
+  notifyTelegramRideFeedback,
   processTelegramUpdate,
   sendTelegramChatMessage,
   startTelegramPolling,
@@ -354,12 +356,33 @@ app.post('/api/telegram/sync', telegramClientLimiter, async (req, res) => {
   const user = await requireTelegramClientAuth(req, res);
   if (!user) return;
   try {
-    const { context, ackMessageIds, ackActionIds, clearChat } = req.body || {};
+    const { context, ackMessageIds, ackActionIds, clearChat, notifyPlanUpdate, planChangeSummary, rideFeedback } = req.body || {};
     if (clearChat === true) {
       clearConversationForUser(user.uid);
     }
+    let planNotified = false;
     if (context && typeof context === 'object') {
-      updateUserContext(user.uid, context);
+      const { context: updatedCtx, planChanged } = updateUserContext(user.uid, context);
+      if (notifyPlanUpdate === true && planChanged) {
+        try {
+          planNotified = await notifyTelegramPlanUpdate(
+            process.env,
+            user.uid,
+            updatedCtx,
+            typeof planChangeSummary === 'string' ? planChangeSummary : undefined
+          );
+        } catch (notifyErr: any) {
+          console.error('[Telegram Sync] Plan update push failed:', notifyErr?.message || notifyErr);
+        }
+      }
+    }
+    let rideFeedbackNotified = false;
+    if (rideFeedback && typeof rideFeedback === 'object') {
+      try {
+        rideFeedbackNotified = await notifyTelegramRideFeedback(process.env, user.uid, rideFeedback);
+      } catch (rideErr: any) {
+        console.error('[Telegram Sync] Ride feedback push failed:', rideErr?.message || rideErr);
+      }
     }
     const drained = drainQueuedUpdatesForUser(user.uid, ackMessageIds, ackActionIds);
     const link = getUserLink(user.uid);
@@ -374,7 +397,9 @@ app.post('/api/telegram/sync', telegramClientLimiter, async (req, res) => {
           }
         : null,
       messages: drained.messages,
-      actions: drained.actions
+      actions: drained.actions,
+      planNotified,
+      rideFeedbackNotified
     });
   } catch (err: any) {
     console.error('[Telegram Sync] Error:', err?.message || err);

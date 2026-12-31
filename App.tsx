@@ -17,8 +17,8 @@ import {
   PlannedWorkout,
   formatDuration
 } from './types';
-import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, createManualActivity, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout, getIntervalsApiTelemetry, subscribeIntervalsTelemetry, IntervalsApiTelemetry } from './services/intervalsService';
-import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, normalizeBriefingDays, pruneStaleAiCaches, PlanGenerationProgress, fetchLlmSystemStatus, getClientLlmTelemetry, subscribeLlmTelemetry, LlmStatusSnapshot, ClientLlmTelemetry } from './services/geminiService';
+import { fetchActivities, fetchWellness, fetchAthleteId, fetchAthleteProfile, getAnnualPowerCurves, uploadWorkout, createManualActivity, fetchPlannedWorkoutsRange, getSportGroup, deletePlannedWorkout, fetchActivityDetails, fetchPlannedWorkout, getIntervalsApiTelemetry, subscribeIntervalsTelemetry, IntervalsApiTelemetry } from './services/intervalsService';
+import { getDailySuggestion, sendChatMessage, getWeeklyBriefing, analyzeUserProfile, analyzeThreeMonthReview, getRideFeedback, normalizeBriefingDays, pruneStaleAiCaches, PlanGenerationProgress, fetchLlmSystemStatus, getClientLlmTelemetry, subscribeLlmTelemetry, LlmStatusSnapshot, ClientLlmTelemetry } from './services/geminiService';
 import { buildAthleteCacheKey, loadCachedAthleteHistory, saveCachedAthleteHistory, clearCachedAthleteHistory } from './services/cacheDb';
 import { 
   getNotificationSettings, 
@@ -73,6 +73,7 @@ import {
   TelegramStatusSnapshot,
   TelegramLinkMetadata,
   TelegramCoachingContextPayload,
+  TelegramRideFeedbackPayload,
   fetchTelegramStatus,
   hydrateTelegramBridge,
   syncTelegramBridge
@@ -575,9 +576,22 @@ const App: React.FC = () => {
   const [telegramStatusLoading, setTelegramStatusLoading] = useState(false);
   const [telegramStatusError, setTelegramStatusError] = useState<string | null>(null);
   const [telegramLinkMeta, setTelegramLinkMeta] = useState<TelegramLinkMetadata | null>(null);
+  const telegramLinkMetaRef = useRef<TelegramLinkMetadata | null>(null);
+  telegramLinkMetaRef.current = telegramLinkMeta;
   const telegramHydratedRef = useRef<string | null>(null);
   const telegramSyncInFlightRef = useRef(false);
   const telegramPendingContextSyncRef = useRef(false);
+  const telegramPendingPlanNotifyRef = useRef<{ summary?: string; requestedAt: number } | null>(null);
+  const [telegramPlanChangeTick, setTelegramPlanChangeTick] = useState(0);
+  const telegramNotifiedRidesInFlightRef = useRef<Set<string>>(new Set());
+  const buildTelegramContextPayloadRef = useRef<(() => TelegramCoachingContextPayload) | null>(null);
+  const markPlanChangedForTelegram = useCallback((summary?: string) => {
+    telegramPendingPlanNotifyRef.current = {
+      summary: summary ? summary.trim().slice(0, 220) : undefined,
+      requestedAt: Date.now()
+    };
+    setTelegramPlanChangeTick(t => t + 1);
+  }, []);
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [llmStatusLoading, setLlmStatusLoading] = useState(false);
   const [llmStatusError, setLlmStatusError] = useState<string | null>(null);
@@ -1120,6 +1134,7 @@ const App: React.FC = () => {
           });
         }
       }
+      markPlanChangedForTelegram(`Removed second workout on ${dateStr}`);
       return;
     }
     handleApplyScheduleChange(`Make ${dateStr} a Rest Day`, undefined, 1, false);
@@ -1446,6 +1461,7 @@ const App: React.FC = () => {
 
     if (resolvedDeterministicallyClientSide) {
       setShowTweakSuccessNotice(true);
+      markPlanChangedForTelegram(trimmedDirective);
       return;
     }
 
@@ -1946,6 +1962,145 @@ const App: React.FC = () => {
   generatedWeeksRef.current = generatedWeeks;
   const credsRef = useRef(creds);
   credsRef.current = creds;
+  const activitiesRef = useRef(activities);
+  activitiesRef.current = activities;
+
+  const getNotifiedRidesStorageKey = (uid: string) => `wattson_tg_notified_rides_${uid}`;
+
+  const readSeenRideIds = (uid: string): Set<string> | null => {
+    try {
+      const raw = localStorage.getItem(getNotifiedRidesStorageKey(uid));
+      if (raw === null) return null;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return null;
+      return new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0));
+    } catch {
+      return null;
+    }
+  };
+
+  const writeSeenRideIds = (uid: string, ids: Set<string>) => {
+    try {
+      const trimmed = Array.from(ids).slice(-100);
+      safeSetItem(getNotifiedRidesStorageKey(uid), JSON.stringify(trimmed));
+    } catch {}
+  };
+
+  const pushRideFeedbackToTelegram = useCallback(async (
+    activity: Activity,
+    activeCreds: IntervalsCredentials,
+    allActivities: Activity[]
+  ) => {
+    const uid = currentUserRef.current?.uid;
+    if (!uid || !telegramLinkMetaRef.current?.chatId) return;
+    if (!activity?.id) return;
+    const actId = String(activity.id);
+    if (telegramNotifiedRidesInFlightRef.current.has(actId)) return;
+    telegramNotifiedRidesInFlightRef.current.add(actId);
+
+    try {
+      const dateStr = (activity.start_date_local || '').split('T')[0] || getTodayDateString();
+      const isStravaActivity = activity.source === 'strava' || activeCreds.provider === 'strava';
+      const initialIntervals = Array.isArray(activity.icu_intervals) ? activity.icu_intervals : [];
+
+      let resolvedIntervals = initialIntervals;
+      let nextCadence = activity.average_cadence;
+      let nextMaxWatts = activity.max_watts;
+      let nextAvgHr = activity.average_heartrate;
+      let plannedWorkout: PlannedWorkout | null = null;
+
+      if (!isStravaActivity && activeCreds.apiKey && activeCreds.apiKey !== 'demo') {
+        const [detailsRes, plannedRes] = await Promise.allSettled([
+          fetchActivityDetails(actId, activeCreds),
+          fetchPlannedWorkout(dateStr, activeCreds)
+        ]);
+        if (detailsRes.status === 'fulfilled' && detailsRes.value) {
+          const details = detailsRes.value;
+          if (details.intervals && details.intervals.length > 0) {
+            resolvedIntervals = details.intervals;
+          }
+          nextCadence = details.averageCadence ?? nextCadence;
+          nextMaxWatts = details.maxWatts ?? nextMaxWatts;
+          nextAvgHr = details.averageHeartrate ?? nextAvgHr;
+        }
+        if (plannedRes.status === 'fulfilled') {
+          plannedWorkout = plannedRes.value;
+        }
+      }
+
+      const effectiveActivity: Activity = {
+        ...activity,
+        average_cadence: nextCadence,
+        max_watts: nextMaxWatts,
+        average_heartrate: nextAvgHr,
+        ...(resolvedIntervals.length > 0 ? { icu_intervals: resolvedIntervals } : {})
+      };
+
+      const feedback = await getRideFeedback(
+        effectiveActivity,
+        resolvedIntervals,
+        plannedWorkout,
+        userGoalRef.current,
+        ftpRef.current || 250,
+        allActivities,
+        false
+      );
+      if (!feedback?.summary) return;
+
+      const totalSeconds =
+        effectiveActivity.moving_time ||
+        effectiveActivity.elapsed_time ||
+        (effectiveActivity as any).time ||
+        (effectiveActivity as any).duration ||
+        (effectiveActivity as any).icu_recording_time ||
+        0;
+      const hours = Math.floor(totalSeconds / 3600);
+      const mins = Math.round((totalSeconds % 3600) / 60);
+      const durationText = totalSeconds > 0 ? (hours > 0 ? `${hours}h ${mins}m` : `${mins}m`) : undefined;
+      const displayDistance = effectiveActivity.distance || (effectiveActivity as any).icu_distance || 0;
+      const distanceKm = displayDistance > 0 ? Math.round(displayDistance / 100) / 10 : undefined;
+      const avgWatts = Math.round(effectiveActivity.average_watts ?? effectiveActivity.icu_average_watts ?? 0) || undefined;
+      const npWatts = Math.round(
+        effectiveActivity.weighted_average_watts ??
+        effectiveActivity.icu_weighted_avg_watts ??
+        effectiveActivity.icu_weighted_average_watts ??
+        0
+      ) || undefined;
+      const avgHr = Math.round(effectiveActivity.average_heartrate ?? 0) || undefined;
+      const tss = Math.round(
+        effectiveActivity.icu_training_load ??
+        effectiveActivity.icu_tss ??
+        effectiveActivity.training_load ??
+        (effectiveActivity as any).load ??
+        (effectiveActivity as any).tss ??
+        0
+      ) || undefined;
+
+      const rideFeedback: TelegramRideFeedbackPayload = {
+        activityId: actId,
+        name: effectiveActivity.name || effectiveActivity.type || 'Ride',
+        dateStr,
+        durationText,
+        distanceKm,
+        avgWatts,
+        npWatts,
+        avgHr,
+        tss,
+        summary: feedback.summary,
+        goalContribution: feedback.goal_contribution,
+        oneThingToImprove: feedback.one_thing_to_improve
+      };
+
+      await syncTelegramBridge({
+        context: buildTelegramContextPayloadRef.current?.(),
+        rideFeedback
+      });
+    } catch (err) {
+      console.warn('[Telegram] Automatic ride feedback push failed:', err);
+    } finally {
+      telegramNotifiedRidesInFlightRef.current.delete(actId);
+    }
+  }, []);
 
   const syncToCloud = useCallback((updates: Partial<UserCloudProfile>) => {
     if (!currentUser) return;
@@ -2050,6 +2205,18 @@ const App: React.FC = () => {
           return updated;
         });
 
+        if (currentUserRef.current && telegramLinkMetaRef.current?.chatId && mergedActivity.id) {
+          const uid = currentUserRef.current.uid;
+          const seen = readSeenRideIds(uid) || new Set<string>();
+          seen.add(String(mergedActivity.id));
+          writeSeenRideIds(uid, seen);
+          void pushRideFeedbackToTelegram(
+            mergedActivity,
+            activeCreds,
+            [mergedActivity, ...(activitiesRef.current || []).filter(a => a.id !== mergedActivity.id)]
+          );
+        }
+
         return { syncedToIntervals: activeCreds.apiKey !== 'demo', activity: mergedActivity };
       } catch (pushErr: any) {
         console.error('Failed to push completed gym workout to Intervals.icu:', pushErr);
@@ -2063,7 +2230,7 @@ const App: React.FC = () => {
       console.error('Failed to add workout from chat:', e);
       return { syncedToIntervals: false, error: e?.message || 'Unexpected error logging workout.' };
     }
-  }, [hasIntervalsCalendarAccess]);
+  }, [hasIntervalsCalendarAccess, pushRideFeedbackToTelegram]);
 
   // Extract all existing local preferences to push to centrally stored user data
   const extractLocalPreferencesToPush = useCallback((targetUserId?: string): { updates: Partial<UserCloudProfile>; hasPreferences: boolean } => {
@@ -2707,6 +2874,48 @@ const App: React.FC = () => {
       setWellnessData(fetchedWellness || []);
       setPowerCurves(curves || []);
 
+      // Detect newly uploaded rides (seeded quietly on first load so historical rides never spam Telegram)
+      if (activeCreds.apiKey !== 'demo' && fetchedActivities && fetchedActivities.length > 0 && currentUserRef.current) {
+        const uid = currentUserRef.current.uid;
+        const existingSeen = readSeenRideIds(uid);
+        if (existingSeen === null) {
+          const baseline = new Set<string>(
+            fetchedActivities
+              .map(a => (a?.id ? String(a.id) : ''))
+              .filter(Boolean)
+              .slice(0, 100)
+          );
+          writeSeenRideIds(uid, baseline);
+        } else {
+          const nowMs = Date.now();
+          const maxAgeMs = 48 * 60 * 60 * 1000;
+          const newlyUploaded = fetchedActivities
+            .filter(a => {
+              if (!a?.id) return false;
+              const idStr = String(a.id);
+              if (existingSeen.has(idStr)) return false;
+              if (!a.start_date_local) return false;
+              const actMs = new Date(a.start_date_local).getTime();
+              if (!Number.isFinite(actMs)) return false;
+              return nowMs - actMs <= maxAgeMs && actMs <= nowMs + 6 * 60 * 60 * 1000;
+            })
+            .sort((a, b) => (b.start_date_local || '').localeCompare(a.start_date_local || ''));
+
+          if (newlyUploaded.length > 0) {
+            for (const act of newlyUploaded) {
+              existingSeen.add(String(act.id));
+            }
+            writeSeenRideIds(uid, existingSeen);
+
+            if (telegramLinkMetaRef.current?.chatId) {
+              for (const act of newlyUploaded.slice(0, 2)) {
+                void pushRideFeedbackToTelegram(act, activeCreds, fetchedActivities);
+              }
+            }
+          }
+        }
+      }
+
       if (activeCreds.apiKey !== 'demo' && fetchedActivities.length > 0) {
         saveCachedAthleteHistory({
           athleteKey: athleteCacheKey,
@@ -2935,6 +3144,7 @@ const App: React.FC = () => {
       );
       const harmonizedData = harmonizeBriefingWithAvailability(data, ctxToUse, ftp || 250);
       let finalTodayAdapted: WeeklyBriefing['days'][0] | undefined = harmonizedData.days?.[0];
+      const hadExistingBriefing = Boolean(weeklyBriefingRef.current?.days && weeklyBriefingRef.current.days.length > 0);
 
       setWeeklyBriefing(prev => {
         if (!prev) return harmonizedData;
@@ -3018,6 +3228,9 @@ const App: React.FC = () => {
         setGeneratedWeeks([1, 2, 3, 4]);
       }
       succeeded = true;
+      if (force || hadExistingBriefing) {
+        markPlanChangedForTelegram(weekIndex ? `Updated Week ${weekIndex} schedule` : 'Training plan recalculated');
+      }
       setPlanUpdateProgress({
         percent: 100,
         stage: 'Plan synchronized',
@@ -3302,6 +3515,9 @@ const App: React.FC = () => {
     if (!skipSuggestionSync && normalizedTargetDateStr === toLocalDateStr(today)) {
       applyLibrarySuggestionForToday(workout);
     }
+    markPlanChangedForTelegram(
+      `${appendAsSecondSession ? 'Added' : 'Scheduled'} "${formatPlannedRideTitle(workout.title)}" on ${normalizedTargetDateStr}`
+    );
   };
 
   const handleApplyLibraryWorkout = (workout: LibraryWorkout, appendAsSecondSession = false) => {
@@ -4006,6 +4222,7 @@ const App: React.FC = () => {
     preferredChatModel,
     messages
   ]);
+  buildTelegramContextPayloadRef.current = buildTelegramContextPayload;
 
   const refreshTelegramStatus = useCallback(async () => {
     if (!currentUser) {
@@ -4052,11 +4269,21 @@ const App: React.FC = () => {
     }
   }, [currentUser]);
 
-  const runTelegramSync = useCallback(async (includeContext = true, throwOnError = false) => {
+  const runTelegramSync = useCallback(async (
+    includeContext = true,
+    throwOnError = false,
+    options?: { notifyPlanUpdate?: boolean; planChangeSummary?: string }
+  ) => {
     if (!currentUser) return;
     if (telegramSyncInFlightRef.current) {
       if (includeContext) {
         telegramPendingContextSyncRef.current = true;
+      }
+      if (options?.notifyPlanUpdate) {
+        telegramPendingPlanNotifyRef.current = {
+          summary: options.planChangeSummary,
+          requestedAt: Date.now()
+        };
       }
       if (throwOnError) {
         throw new Error('A Telegram sync is already in progress. Please try again in a second.');
@@ -4066,7 +4293,12 @@ const App: React.FC = () => {
     telegramSyncInFlightRef.current = true;
     try {
       const payload = includeContext ? buildTelegramContextPayload() : undefined;
-      const result = await syncTelegramBridge({ context: payload });
+      const result = await syncTelegramBridge({
+        context: payload,
+        ...(options?.notifyPlanUpdate
+          ? { notifyPlanUpdate: true, planChangeSummary: options.planChangeSummary }
+          : {})
+      });
 
       if (result.linked && result.link && !telegramLinkMeta?.chatId) {
         setTelegramLinkMeta(result.link);
@@ -4155,10 +4387,16 @@ const App: React.FC = () => {
       // Quietly ignore transient background sync failures
     } finally {
       telegramSyncInFlightRef.current = false;
-      if (telegramPendingContextSyncRef.current) {
+      if (telegramPendingPlanNotifyRef.current || telegramPendingContextSyncRef.current) {
+        const pendingNotify = telegramPendingPlanNotifyRef.current;
+        telegramPendingPlanNotifyRef.current = null;
         telegramPendingContextSyncRef.current = false;
         setTimeout(() => {
-          void runTelegramSync(true);
+          void runTelegramSync(
+            true,
+            false,
+            pendingNotify ? { notifyPlanUpdate: true, planChangeSummary: pendingNotify.summary } : undefined
+          );
         }, 50);
       }
     }
@@ -4191,9 +4429,18 @@ const App: React.FC = () => {
   }, [activeTab, settingsView, refreshTelegramStatus]);
 
   // Keep Telegram training plan & coaching context fresh immediately after any plan/activity/profile update
-  // (do not gate on visibilityState === 'visible' so switching to Telegram right after an edit still pushes the new plan!)
+  // Explicit plan mutations flush with 0ms debounce and trigger a real-time Telegram push message.
   useEffect(() => {
     if (!currentUser || !telegramLinkMeta?.chatId) return;
+    if (telegramPendingPlanNotifyRef.current) {
+      const pending = telegramPendingPlanNotifyRef.current;
+      telegramPendingPlanNotifyRef.current = null;
+      void runTelegramSync(true, false, {
+        notifyPlanUpdate: true,
+        planChangeSummary: pending.summary
+      });
+      return;
+    }
     const debounce = setTimeout(() => {
       void runTelegramSync(true);
     }, 250);
@@ -4213,6 +4460,7 @@ const App: React.FC = () => {
     trainingMode,
     trainingMethodology,
     supplementaryDisciplines,
+    telegramPlanChangeTick,
     runTelegramSync
   ]);
 

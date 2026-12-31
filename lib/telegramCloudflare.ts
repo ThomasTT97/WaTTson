@@ -86,6 +86,21 @@ export interface TelegramPendingAction {
   timestamp: number;
 }
 
+export interface TelegramRideFeedbackPayload {
+  activityId: string;
+  name: string;
+  dateStr: string;
+  durationText?: string;
+  distanceKm?: number;
+  avgWatts?: number;
+  npWatts?: number;
+  avgHr?: number;
+  tss?: number;
+  summary: string;
+  goalContribution?: string;
+  oneThingToImprove?: string;
+}
+
 export interface TelegramBotInfo {
   id: number;
   username: string;
@@ -708,12 +723,24 @@ export async function clearConversationForUserCf(kv: KVNamespaceLike, uid: strin
   ]);
 }
 
+function hasPlanContentChanged(
+  prev: TelegramCoachingContext | null,
+  next: TelegramCoachingContext
+): boolean {
+  const prevSig = `${prev?.todayPlannedSummary || ''}\n---\n${prev?.upcomingPlanSummary || ''}`.trim();
+  const nextSig = `${next.todayPlannedSummary || ''}\n---\n${next.upcomingPlanSummary || ''}`.trim();
+  if (!nextSig || nextSig === '---') return false;
+  return prevSig !== nextSig;
+}
+
 export async function updateUserContextCf(
   kv: KVNamespaceLike,
   uid: string,
   rawContext: any
-): Promise<TelegramCoachingContext> {
+): Promise<{ context: TelegramCoachingContext; planChanged: boolean }> {
+  const prev = await kvGetJson<TelegramCoachingContext>(kv, `ctx:${uid}`);
   const sanitized = sanitizeCoachingContext(rawContext);
+  const planChanged = hasPlanContentChanged(prev, sanitized);
   await kvPutJson(kv, `ctx:${uid}`, sanitized);
 
   if (sanitized.recentMessages && sanitized.recentMessages.length > 0) {
@@ -727,7 +754,142 @@ export async function updateUserContextCf(
     await kvPutJson(kv, `buf:${uid}`, merged);
   }
 
-  return sanitized;
+  return { context: sanitized, planChanged };
+}
+
+export async function notifyTelegramPlanUpdateCf(
+  env: TelegramPagesEnv,
+  kv: KVNamespaceLike,
+  uid: string,
+  ctx: TelegramCoachingContext,
+  planChangeSummary?: string
+): Promise<boolean> {
+  const link = await getUserLinkCf(kv, uid);
+  if (!link || !ctx.upcomingPlanSummary) return false;
+  if (!getBotToken(env)) return false;
+
+  const syncTime = formatContextSyncTime(ctx.updatedAt, ctx.timezone);
+  const safeSummary = sanitizeString(planChangeSummary, 220);
+  const messageText = [
+    `Training plan updated (${syncTime})`,
+    safeSummary ? `Change: ${safeSummary}` : '',
+    '',
+    ctx.upcomingPlanSummary
+  ]
+    .filter((line, idx) => idx === 2 || Boolean(line))
+    .join('\n')
+    .trim();
+
+  await sendTelegramMessageCf(env, link.chatId, messageText);
+
+  const nowTs = Date.now();
+  const modelMsgId = `tg_plan_${nowTs}_${randomHex(3)}`;
+  const [existingBufRaw, lastClearedRaw] = await Promise.all([
+    kvGetJson<TelegramChatTurn[]>(kv, `buf:${uid}`),
+    kv.get(`clr:${uid}`, 'text')
+  ]);
+  const existingBuf = Array.isArray(existingBufRaw) ? existingBufRaw : [];
+  const lastClearedAt = lastClearedRaw ? Number(lastClearedRaw) || 0 : 0;
+  const nextBuf = mergeConversationTurns(
+    existingBuf,
+    [{ id: modelMsgId, role: 'model', text: messageText, timestamp: nowTs, source: 'telegram' }],
+    lastClearedAt
+  );
+  await kvPutJson(kv, `buf:${uid}`, nextBuf);
+  return true;
+}
+
+const RIDE_FEEDBACK_DEDUP_TTL_SEC = 7 * 24 * 60 * 60;
+
+function sanitizeRideFeedback(raw: any): TelegramRideFeedbackPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const activityId = sanitizeString(raw.activityId, 128);
+  const name = sanitizeString(raw.name, 160);
+  const dateStr = sanitizeString(raw.dateStr, 20);
+  const summary = sanitizeString(raw.summary, 1800);
+  if (!activityId || !/^[a-zA-Z0-9._:-]+$/.test(activityId) || !name || !dateStr || !summary) {
+    return null;
+  }
+  return {
+    activityId,
+    name,
+    dateStr,
+    durationText: sanitizeString(raw.durationText, 32),
+    distanceKm: sanitizeFiniteNumber(raw.distanceKm),
+    avgWatts: sanitizeFiniteNumber(raw.avgWatts),
+    npWatts: sanitizeFiniteNumber(raw.npWatts),
+    avgHr: sanitizeFiniteNumber(raw.avgHr),
+    tss: sanitizeFiniteNumber(raw.tss),
+    summary,
+    goalContribution: sanitizeString(raw.goalContribution, 800),
+    oneThingToImprove: sanitizeString(raw.oneThingToImprove, 600)
+  };
+}
+
+function formatRideFeedbackMessage(fb: TelegramRideFeedbackPayload): string {
+  const statsParts = [
+    fb.durationText || '',
+    typeof fb.distanceKm === 'number' && fb.distanceKm > 0 ? `${fb.distanceKm.toFixed(1)} km` : '',
+    typeof fb.avgWatts === 'number' && fb.avgWatts > 0 ? `${Math.round(fb.avgWatts)}W avg` : '',
+    typeof fb.npWatts === 'number' && fb.npWatts > 0 ? `${Math.round(fb.npWatts)}W NP` : '',
+    typeof fb.avgHr === 'number' && fb.avgHr > 0 ? `${Math.round(fb.avgHr)} bpm` : '',
+    typeof fb.tss === 'number' && fb.tss > 0 ? `${Math.round(fb.tss)} TSS` : ''
+  ].filter(Boolean);
+
+  const lines: string[] = [
+    `New ride analyzed: ${fb.name} (${fb.dateStr})`,
+    statsParts.length > 0 ? statsParts.join(' · ') : '',
+    '',
+    formatForTelegramPlain(fb.summary)
+  ];
+
+  if (fb.goalContribution) {
+    lines.push('', `Goal impact: ${formatForTelegramPlain(fb.goalContribution)}`);
+  }
+  if (fb.oneThingToImprove) {
+    lines.push('', `Next focus: ${formatForTelegramPlain(fb.oneThingToImprove)}`);
+  }
+
+  return lines
+    .filter((line, idx) => line !== '' || (idx > 0 && lines[idx - 1] !== ''))
+    .join('\n')
+    .trim();
+}
+
+export async function notifyTelegramRideFeedbackCf(
+  env: TelegramPagesEnv,
+  kv: KVNamespaceLike,
+  uid: string,
+  rawFeedback: any
+): Promise<boolean> {
+  const feedback = sanitizeRideFeedback(rawFeedback);
+  if (!feedback) return false;
+  const link = await getUserLinkCf(kv, uid);
+  if (!link || !getBotToken(env)) return false;
+
+  const dedupKey = `ride:${uid}:${feedback.activityId}`;
+  const alreadySent = await kv.get(dedupKey, 'text');
+  if (alreadySent) return false;
+
+  const messageText = formatRideFeedbackMessage(feedback);
+  await sendTelegramMessageCf(env, link.chatId, messageText);
+  await kv.put(dedupKey, '1', { expirationTtl: RIDE_FEEDBACK_DEDUP_TTL_SEC });
+
+  const nowTs = Date.now();
+  const modelMsgId = `tg_ride_${nowTs}_${randomHex(3)}`;
+  const [existingBufRaw, lastClearedRaw] = await Promise.all([
+    kvGetJson<TelegramChatTurn[]>(kv, `buf:${uid}`),
+    kv.get(`clr:${uid}`, 'text')
+  ]);
+  const existingBuf = Array.isArray(existingBufRaw) ? existingBufRaw : [];
+  const lastClearedAt = lastClearedRaw ? Number(lastClearedRaw) || 0 : 0;
+  const nextBuf = mergeConversationTurns(
+    existingBuf,
+    [{ id: modelMsgId, role: 'model', text: messageText, timestamp: nowTs, source: 'telegram' }],
+    lastClearedAt
+  );
+  await kvPutJson(kv, `buf:${uid}`, nextBuf);
+  return true;
 }
 
 export async function drainQueuedUpdatesForUserCf(
