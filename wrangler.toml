@@ -21,3 +21,7 @@ pages_build_output_dir = "dist"
 # Optional free-tier fallback provider keys:
 #   * GROQ_API_KEY, CEREBRAS_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY, GITHUB_MODELS_TOKEN
 
+[[kv_namespaces]]
+binding = "TELEGRAM_KV"
+id = "e4901bc11a004c68a74b5ddb25e9d8c2"
+preview_id = "e4901bc11a004c68a74b5ddb25e9d8c2"
