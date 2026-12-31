@@ -926,7 +926,9 @@ TELEGRAM CHAT RULES:
 - Aim for 30-80 words unless the user asks for full detail (or when listing the full weekly schedule).
 - Lead immediately with the exact numbers and coaching takeaway.
 - Support Dutch (Nederlands) natively: reply in Dutch if the athlete writes in Dutch.
-- If the athlete asks to schedule/change a workout for today or an upcoming day, apply it and append the hidden tag at the very end: [UPDATE_PLAN: English technical directive with duration and workout type].
+- If the athlete asks (in English OR Dutch) to change, cancel, skip, remove, reschedule, or turn a workout for today or an upcoming day into a rest day or another workout, confirm the change concisely AND ALWAYS append this exact hidden tag at the very end using the exact YYYY-MM-DD date from the schedule above:
+  • For a rest day (rustdag): [UPDATE_PLAN: Make YYYY-MM-DD a Rest Day]
+  • For a workout change: [UPDATE_PLAN: Schedule <duration> <workout type> on YYYY-MM-DD]
 - If the athlete logs a completed gym session with both muscles trained and duration, append: [ADD_WORKOUT: date: YYYY-MM-DD, durationMins: N, name: "Gym Workout (Muscles)", muscles: "Muscles"]. If missing muscles or duration, ask before appending.
 - Never fabricate ride data that is not present in the context above.`;
 }
@@ -1102,10 +1104,14 @@ export async function processTelegramUpdate(
 
   const ctx = contextsByUid.get(uid);
   const buffer = conversationBuffersByUid.get(uid) || [];
+  const isPlanEditRequest = (text: string): boolean =>
+    /\b(aanpass\w*|verander\w*|wijzig\w*|verplaats\w*|verwijder\w*|schrap\w*|skip|cancel|rustdag|rest\s*day|day\s*off|change|modify|update|move|remove|delete|replace|swap|reschedule|make\s+\w+|set\s+\w+|maak\s+\w+|zet\s+\w+|plan\s+(?:een|a|an|morgen|vandaag|today|tomorrow))/i.test(text);
+
   const isPlanCheckQuery = (text: string): boolean =>
     /\b(laatste\s*versie|check\s+(?:de\s+)?(?:laatste|huidige|nieuwe)|huidig(?:e)?\s+(?:plan|schema)|trainingsplan|weekschema|schema|planning|upcoming|schedule|latest\s+(?:plan|version)|current\s+plan|what(?:'s| is)\s+my\s+(?:plan|week|schedule)|wat\s+is\s+mijn\s+(?:plan|schema|week|planning))\b/i.test(text);
 
-  const planLookup = isPlanCheckQuery(rawText);
+  const planEdit = isPlanEditRequest(rawText);
+  const planLookup = !planEdit && isPlanCheckQuery(rawText);
   const historyTurns = planLookup
     ? []
     : buffer.slice(-MAX_CONTEXT_MESSAGES).map(turn => ({
@@ -1114,17 +1120,25 @@ export async function processTelegramUpdate(
       }));
 
   const syncStamp = formatContextSyncTime(ctx?.updatedAt, ctx?.timezone);
-  const promptUserText = planLookup && ctx?.upcomingPlanSummary
+  const promptUserText = planEdit && ctx?.upcomingPlanSummary
     ? [
-        `[AUTHORITATIVE LIVE SCHEDULE SNAPSHOT — synced ${syncStamp}. Reply strictly from this exact schedule, do not alter or invent any workouts:]`,
+        `[LIVE SCHEDULE SNAPSHOT — synced ${syncStamp}. The athlete is requesting a PLAN CHANGE. Apply it by replying concisely and appending the exact hidden tag at the very end using the exact YYYY-MM-DD date from this snapshot: [UPDATE_PLAN: Make YYYY-MM-DD a Rest Day] or [UPDATE_PLAN: Schedule <duration> <type> on YYYY-MM-DD]]`,
         ctx.todayActivitiesSummary ? `Today completed: ${ctx.todayActivitiesSummary}` : '',
         ctx.todayPlannedSummary ? `Today planned: ${ctx.todayPlannedSummary}` : '',
         `Upcoming:\n${ctx.upcomingPlanSummary}`,
         `\nAthlete message: ${rawText}`
       ].filter(Boolean).join('\n')
-    : historyTurns.length > 0 && ctx?.upcomingPlanSummary
-      ? `[Live schedule reminder: answer any schedule/plan questions strictly using the live UPCOMING TRAINING PLAN in the system prompt (synced ${syncStamp}), NOT any older schedule from earlier chat turns.]\n\n${rawText}`
-      : rawText;
+    : planLookup && ctx?.upcomingPlanSummary
+      ? [
+          `[AUTHORITATIVE LIVE SCHEDULE SNAPSHOT — synced ${syncStamp}. Reply strictly from this exact schedule, do not alter or invent any workouts:]`,
+          ctx.todayActivitiesSummary ? `Today completed: ${ctx.todayActivitiesSummary}` : '',
+          ctx.todayPlannedSummary ? `Today planned: ${ctx.todayPlannedSummary}` : '',
+          `Upcoming:\n${ctx.upcomingPlanSummary}`,
+          `\nAthlete message: ${rawText}`
+        ].filter(Boolean).join('\n')
+      : historyTurns.length > 0 && ctx?.upcomingPlanSummary
+        ? `[Live schedule reminder: answer any schedule/plan questions strictly using the live UPCOMING TRAINING PLAN in the system prompt (synced ${syncStamp}), NOT any older schedule from earlier chat turns.]\n\n${rawText}`
+        : rawText;
 
   const contents = [
     ...historyTurns,

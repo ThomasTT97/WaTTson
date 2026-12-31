@@ -1346,11 +1346,11 @@ const App: React.FC = () => {
                     (idx < 7 && dayToken && Boolean(newDirMap.additionalByWeekday?.[dayToken]?.length));
                   return isTargetedSecond ? { ...d, manualOverride: undefined } : d;
                 }
-                if (d.isAdditionalSession) return d;
-                const isTargeted =
-                  (dayIso && Boolean(newDirMap.byDate[dayIso])) ||
-                  (idx < 7 && dayToken && Boolean(newDirMap.byWeekday[dayToken]));
-                return isTargeted ? { ...d, manualOverride: undefined } : d;
+                const targetedRule =
+                  (dayIso ? newDirMap.byDate[dayIso] : undefined) ||
+                  (idx < 7 && dayToken ? newDirMap.byWeekday[dayToken] : undefined);
+                if (d.isAdditionalSession && !targetedRule?.isRest) return d;
+                return targetedRule ? { ...d, manualOverride: undefined } : d;
               })
             }
           : weeklyBriefingRef.current;

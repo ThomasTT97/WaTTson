@@ -758,6 +758,18 @@ function parseSingleTextIntoScheduleMap(
 
   const durationAtom = `(?:\\d+(?:\\.\\d+)?\\s*(?:h|hrs?|hours?|u|uur)\\s*(?:\\d{1,2}(?!\\d)\\s*(?:m|mins?|minutes?|min)?)?|\\d+\\s*(?:m|mins?|minutes?|min)|rest\\s*day|rust\\s*dag|day\\s*off|rest|rust|off)`;
 
+  const isSingleDayRestPhrase = !isMultiDaySchedule && !isSecondReq && (
+    /\b(?:rest\s*day|rust\s*dag|day\s*off)\b/i.test(trimmed) ||
+    /\b(?:to|into|with|as|naar|op|als|wordt)\s+(?:a\s+|an\s+|een\s+)?(?:rest|rust|off)\b/i.test(trimmed) ||
+    /\b(?:make|set|turn|change|update|maak|zet|verander|wijzig)\b[^.;]{0,60}\b(?:rest|rust|off)\b/i.test(trimmed)
+  );
+
+  const isChangingAwayFromRest =
+    /\b(?:from|van)\s+(?:a\s+|an\s+|een\s+)?(?:rest|rust)(?:\s*day|\s*dag)?\b/i.test(trimmed) ||
+    /\b(?:rest\s*day|rust\s*dag|day\s*off)\s+(?:to|into|with|naar)\s+(?:a\s+|an\s+|een\s+)?(?:\d|endurance|tempo|sweet|threshold|vo2|recovery|gym|strength|run|swim|mobility|ride|workout|intervals?)/i.test(trimmed);
+
+  const isRestSwapOnly = isSingleDayRestPhrase && !isChangingAwayFromRest && !/\bactive\s+recovery\b/i.test(trimmed);
+
   // 1. Parse relative "today" / "tomorrow" / "vandaag" / "morgen"
   const relativeSpecs: { pattern: string; offset: number }[] = [
     { pattern: 'today|vandaag|tonight|this afternoon|this evening', offset: 0 },
@@ -792,16 +804,28 @@ function parseSingleTextIntoScheduleMap(
       continue;
     }
 
+    if (isRestSwapOnly) {
+      const rule: ScheduleRule = {
+        durationMins: 0,
+        isRest: true,
+        targetDateStr: relDateStr
+      };
+      target.byDate[relDateStr] = rule;
+      target.byWeekday[relToken] = rule;
+      matchedAny = true;
+      continue;
+    }
+
     // Format A: "Today: Rest", "Today (Mon): 1h", "Today (Monday, Nov 23): 60m VO2 Max"
     const colonRegex = new RegExp(`(?:^|[\\s,;])(?:${rel.pattern})(?:\\s*\\([^)]*\\))?\\s*[:=\\-]\\s*(${durationAtom})\\b`, 'i');
     // Format B: "Make/set/schedule today ... to/as 1h / 60m / Rest"
-    const verbRegex = new RegExp(`\\b(?:make|set|schedule|keep|change|adapt|update|turn|plan|zet|maak)\\s+(?:my\\s+|the\\s+)?(?:workout\\s+(?:for|on|of)\\s+)?(?:${rel.pattern})(?:\\s*\\([^)]*\\))?(?:\\s+(?:should\\s+(?:only\\s+)?be|as|to|into|for|with|op|als))?(?:\\s+(?:a|an|een))?\\s+(${durationAtom})\\b`, 'i');
+    const verbRegex = new RegExp(`\\b(?:make|set|schedule|keep|change|adapt|update|turn|replace|plan|zet|maak|verander|wijzig)\\s+(?:my\\s+|the\\s+)?(?:workout\\s+(?:for|on|of)\\s+)?(?:${rel.pattern})(?:'s\\s+[^,.;\\n]{1,40}?)?(?:\\s*\\([^)]*\\))?(?:\\s+(?:should\\s+(?:only\\s+)?be|as|to|into|for|with|op|als|naar))?(?:\\s+(?:a|an|een))?\\s+(${durationAtom})\\b`, 'i');
     // Format C: "Schedule a 60m VO2 Max interval session for Today (Saturday, 2026-11-28)" / "1h endurance ride for today"
     const reverseRegex = new RegExp(`\\b(${durationAtom})(?:\\s+[^,.;\\n()]{1,65}?)?\\s+(?:for|on|voor|op)\\s+(?:${rel.pattern})\\b`, 'i');
     // Format D: "workout of today should only be 1 hour" / "today's workout ... 1 hour"
     const subjectVerbRegex = new RegExp(`\\b(?:${rel.pattern})(?:'s)?(?:\\s+\\w+){0,4}\\s+(?:should|must|can|will)?\\s*(?:only\\s+)?(?:be|last)\\s+(?:a\\s+|an\\s+)?(${durationAtom})\\b`, 'i');
     // Format E: "<rel> as/is/will be (a) rest day"
-    const isRestRegex = new RegExp(`\\b(?:${rel.pattern})(?:\\s*\\([^)]*\\))?\\s+(?:is|as|will\\s+be|wordt|als)\\s+(?:a\\s+|an\\s+|een\\s+)?(rest\\s*day|rust\\s*dag|day\\s*off|rest|rust|off)\\b`, 'i');
+    const isRestRegex = new RegExp(`\\b(?:${rel.pattern})(?:\\s*\\([^)]*\\))?\\s+(?:is|as|will\\s+be|wordt|als|op|naar)\\s+(?:a\\s+|an\\s+|een\\s+)?(rest\\s*day|rust\\s*dag|day\\s*off|rest|rust|off)\\b`, 'i');
 
     const match =
       trimmed.match(colonRegex) ||
@@ -867,19 +891,40 @@ function parseSingleTextIntoScheduleMap(
       return;
     }
 
+    if (isRestSwapOnly && !isMultiDaySchedule && new RegExp(`\\b(${aliasPattern})\\b`, 'i').test(trimmed)) {
+      const explicitIsoForRest = extractExplicitDate(trimmed.toLowerCase(), refDateStr);
+      const rule: ScheduleRule = {
+        durationMins: 0,
+        isRest: true,
+        ...(explicitIsoForRest ? { targetDateStr: explicitIsoForRest } : {})
+      };
+      if (explicitIsoForRest) {
+        target.byDate[explicitIsoForRest] = rule;
+      } else {
+        target.byWeekday[day] = rule;
+      }
+      matchedAny = true;
+      return;
+    }
+
     // Colon/equals or direct follow: "MON: 1h", "Monday (Nov 23): Rest", "Tue 90m"
     const directRegex = new RegExp(`(?:^|[\\s,;])(${aliasPattern})(?:\\s*\\([^)]*\\))?\\s*(?::|=|\\s)\\s*(${durationAtom})\\b`, 'i');
     // Verb phrasing: "make/set/schedule/change Monday (as/to/for) (a) Rest day / 1h"
-    const verbRegex = new RegExp(`\\b(?:make|set|schedule|keep|change|adapt|update|turn|plan|zet|maak)\\s+(?:my\\s+|the\\s+)?(?:workout\\s+(?:for|on|of)\\s+)?(${aliasPattern})(?:\\s*\\([^)]*\\))?(?:\\s+(?:as|to|into|for|with|op|als))?(?:\\s+(?:a|an|een))?\\s+(${durationAtom})\\b`, 'i');
+    const verbRegex = new RegExp(`\\b(?:make|set|schedule|keep|change|adapt|update|turn|replace|plan|zet|maak|verander|wijzig)\\s+(?:my\\s+|the\\s+)?(?:workout\\s+(?:for|on|of)\\s+)?(${aliasPattern})(?:'s\\s+[^,.;\\n]{1,40}?)?(?:\\s*\\([^)]*\\))?(?:\\s+(?:as|to|into|for|with|op|als|naar))?(?:\\s+(?:a|an|een))?\\s+(${durationAtom})\\b`, 'i');
     // Reverse phrasing: "60m VO2 Max ride on Tuesday" / "Rest day on Monday" (guarded against crossing parentheses or commas)
     const reverseRegex = isMultiDaySchedule
       ? null
       : new RegExp(`\\b(${durationAtom})(?:\\s+[^,.;\\n()]{1,65}?)?\\s+(?:for|on|voor|op)\\s+(${aliasPattern})\\b`, 'i');
+    // Natural phrasing: "Friday as/is/will be (a) rest day"
+    const weekdayRestRegex = isMultiDaySchedule
+      ? null
+      : new RegExp(`\\b(${aliasPattern})(?:\\s*\\([^)]*\\))?\\s+(?:is|as|will\\s+be|wordt|als|op|naar)\\s+(?:a\\s+|an\\s+|een\\s+)?(rest\\s*day|rust\\s*dag|day\\s*off|rest|rust|off)\\b`, 'i');
 
     const match =
       trimmed.match(directRegex) ||
       trimmed.match(verbRegex) ||
-      (reverseRegex ? trimmed.match(reverseRegex) : null);
+      (reverseRegex ? trimmed.match(reverseRegex) : null) ||
+      (weekdayRestRegex ? trimmed.match(weekdayRestRegex) : null);
 
     const explicitIsoForMatch = extractExplicitDate(trimmed.toLowerCase(), refDateStr);
     if (match) {
@@ -1524,13 +1569,47 @@ export function harmonizeBriefingWithAvailability(
     harmonizedWeek1Days.push(...dayEntries);
   }
 
-  // Preserve any days from weeks 2, 3, 4 without leaking stale Week 1 days by calendar date
-  const remainingDays = anyExistingHasDate
+  // Preserve any days from weeks 2, 3, 4 while also applying explicit byDate overrides (e.g. Rest Day)
+  const remainingDays = (anyExistingHasDate
     ? existingDays.filter(d => {
         const parsed = parseBriefingDayDate(d.day, today);
         return parsed ? parsed >= week2Start : false;
       })
-    : existingDays.slice(7);
+    : existingDays.slice(7)
+  ).map(d => {
+    const parsed = parseBriefingDayDate(d.day, today);
+    if (!parsed) return d;
+    const iso = toIsoDateStr(parsed);
+    const overrideRule = detailed.byDate[iso];
+    if (!overrideRule) return d;
+    if (overrideRule.isRest || (!overrideRule.preserveDuration && overrideRule.durationMins <= 0)) {
+      if (d.isAdditionalSession) return null;
+      return {
+        ...d,
+        focus: 'Rest Day',
+        intensity: 'Rest' as const,
+        duration_target: 0,
+        load_target: 0,
+        why: 'Halts acute fatigue & restores muscle glycogen.',
+        workout_steps: []
+      };
+    }
+    const targetType = overrideRule.workoutType || detectWorkoutFocusType(d.focus) || 'endurance';
+    const targetMins = clampDurationForWorkoutType(
+      targetType,
+      overrideRule.preserveDuration ? (d.duration_target || overrideRule.durationMins || 60) : overrideRule.durationMins
+    );
+    const built = buildStructuredWorkoutForType(targetType, targetMins, userFtp);
+    return {
+      ...d,
+      focus: built.focus,
+      intensity: built.intensity,
+      duration_target: targetMins,
+      load_target: built.load_target,
+      why: built.why,
+      workout_steps: built.workout_steps
+    };
+  }).filter((d): d is WeeklyBriefing['days'][0] => d !== null);
 
   return {
     ...base,
@@ -1596,27 +1675,45 @@ export function extractExplicitDate(textLower: string, reqDateStr: string): stri
     return `${y}-${m}-${d}`;
   }
 
-  const [reqY] = reqDateStr.split('-').map(Number);
+  const [reqY, reqM, reqD] = reqDateStr.split('-').map(Number);
+  const reqUtc = Date.UTC(reqY, (reqM || 1) - 1, reqD || 1);
 
-  // Check Month Day e.g. "Jul 28", "July 28", "July 28th"
-  const monthDayMatch = textLower.match(/\b(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+(\d{1,2})(?:st|nd|rd|th)?\b/i);
+  const resolveClosestYear = (monthIdx: number, day: number): string | null => {
+    if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return null;
+    let bestIso: string | null = null;
+    let bestDiff = Infinity;
+    for (const yr of [reqY - 1, reqY, reqY + 1]) {
+      const candidate = new Date(Date.UTC(yr, monthIdx, day));
+      if (candidate.getUTCMonth() === monthIdx && candidate.getUTCDate() === day) {
+        const diff = Math.abs(candidate.getTime() - reqUtc);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIso = `${yr}-${String(monthIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        }
+      }
+    }
+    return bestIso;
+  };
+
+  const monthPattern = Object.keys(MONTHS).join('|');
+
+  // Check Month Day e.g. "Jul 28", "Jan 1", "January 1st", "januari 1"
+  const monthDayMatch = textLower.match(new RegExp(`\\b(${monthPattern})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`, 'i'));
   if (monthDayMatch) {
-    const monthKey = monthDayMatch[1].toLowerCase();
+    const monthIdx = MONTHS[monthDayMatch[1].toLowerCase()];
     const day = Number(monthDayMatch[2]);
-    const monthIdx = MONTHS[monthKey];
-    if (monthIdx !== undefined && day >= 1 && day <= 31) {
-      return `${reqY}-${String(monthIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (monthIdx !== undefined) {
+      return resolveClosestYear(monthIdx, day);
     }
   }
 
-  // Check Day Month e.g. "28 Jul", "28th of July"
-  const dayMonthMatch = textLower.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\b/i);
+  // Check Day Month e.g. "28 Jul", "1 januari", "28th of July"
+  const dayMonthMatch = textLower.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${monthPattern})\\b`, 'i'));
   if (dayMonthMatch) {
     const day = Number(dayMonthMatch[1]);
-    const monthKey = dayMonthMatch[2].toLowerCase();
-    const monthIdx = MONTHS[monthKey];
-    if (monthIdx !== undefined && day >= 1 && day <= 31) {
-      return `${reqY}-${String(monthIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const monthIdx = MONTHS[dayMonthMatch[2].toLowerCase()];
+    if (monthIdx !== undefined) {
+      return resolveClosestYear(monthIdx, day);
     }
   }
 
