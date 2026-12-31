@@ -2587,6 +2587,22 @@ const App: React.FC = () => {
     };
   }, []);
 
+  // Ensure the navigation bar reappears reliably when leaving settings sub-views (e.g. Telegram settings)
+  useEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+      active.blur();
+    }
+    setIsKeyboardOpen(false);
+    const resetTimer = setTimeout(() => {
+      const stillFocused = document.activeElement;
+      if (!stillFocused || (stillFocused.tagName !== 'INPUT' && stillFocused.tagName !== 'TEXTAREA')) {
+        setIsKeyboardOpen(false);
+      }
+    }, 150);
+    return () => clearTimeout(resetTimer);
+  }, [activeTab, settingsView]);
+
   const loadData = async (credentials: IntervalsCredentials, isInitial = false, forceFull = false) => {
     if (loading || isSyncing) return;
     if (isInitial) setLoading(true);
@@ -6212,7 +6228,14 @@ const App: React.FC = () => {
               {settingsView !== "main" && (
                 <div className="flex md:hidden items-center gap-2.5 pb-3 px-1 border-b border-white/[0.06] mb-3">
                   <button 
-                    onClick={() => setSettingsView("main")}
+                    onClick={() => {
+                      const active = document.activeElement as HTMLElement | null;
+                      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+                        active.blur();
+                      }
+                      setIsKeyboardOpen(false);
+                      setSettingsView("main");
+                    }}
                     className="w-8 h-8 rounded-lg bg-white/[0.03] hover:bg-white/[0.06] flex items-center justify-center text-slate-300 border border-white/[0.08] active:scale-95 transition-all cursor-pointer"
                     aria-label="Back to settings"
                   >
@@ -7908,29 +7931,29 @@ const App: React.FC = () => {
                 className="relative flex-1 py-1.5 flex flex-col items-center justify-center gap-0.5 rounded-xl transition-all duration-200 active:scale-95 group overflow-hidden"
               >
                 {isActive && (
-                    <motion.div
-                      layoutId="activeTabPill"
-                      className="absolute inset-0 bg-emerald-500/10 border border-emerald-500/20 rounded-xl"
-                      transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-                    />
-                  )}
-                  <Icon 
-                    size={15} 
-                    className={`transition-colors duration-200 ${
-                      isActive ? 'text-emerald-400' : 'text-slate-400 group-hover:text-slate-200'
-                    }`} 
+                  <motion.div
+                    layoutId="activeTabPill"
+                    className="absolute inset-0 bg-emerald-500/10 border border-emerald-500/20 rounded-xl"
+                    transition={{ type: 'spring', stiffness: 400, damping: 30 }}
                   />
-                  <span 
-                    className={`text-[8.5px] uppercase tracking-wider transition-all duration-200 ${
-                      isActive ? 'text-emerald-400 font-semibold' : 'text-slate-500 group-hover:text-slate-400 font-normal'
-                    }`}
-                  >
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                )}
+                <Icon 
+                  size={15} 
+                  className={`transition-colors duration-200 ${
+                    isActive ? 'text-emerald-400' : 'text-slate-400 group-hover:text-slate-200'
+                  }`} 
+                />
+                <span 
+                  className={`text-[8.5px] uppercase tracking-wider transition-all duration-200 ${
+                    isActive ? 'text-emerald-400 font-semibold' : 'text-slate-500 group-hover:text-slate-400 font-normal'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
       </div>
     </div>
