@@ -767,6 +767,50 @@ export const WORKOUT_LIBRARY: LibraryWorkout[] = [
       { duration: 1, target_pct: 1.60, label: 'Ramp Step 20 @ 160% FTP' },
       { duration: 10, target_pct: 0.45, label: 'Easy cooldown (FTP = Best 1m × 0.75)' }
     ]
+  },
+  {
+    id: 'ftp_test_2x8m',
+    title: '8-Min FTP Test (2x8m)',
+    description: 'CTS / Carmichael dual 8-minute FTP test protocol. Includes openers followed by two maximal 8-minute efforts separated by 10 minutes easy recovery. Set FTP to 90% of the average power of your best 8-minute effort (or both intervals).',
+    category: 'Tests',
+    intensity: 'Hard',
+    sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
+    duration_minutes: 55,
+    tss: 64,
+    workout_steps: [
+      { duration: 10, target_pct: 0.55, label: 'Easy progressive warmup' },
+      { duration: 1, target_pct: 0.95, label: 'Fast-cadence opener 1 @ 95% FTP' },
+      { duration: 1, target_pct: 0.50, label: 'Easy recovery spin' },
+      { duration: 1, target_pct: 0.95, label: 'Fast-cadence opener 2 @ 95% FTP' },
+      { duration: 1, target_pct: 0.50, label: 'Easy recovery spin' },
+      { duration: 1, target_pct: 0.95, label: 'Fast-cadence opener 3 @ 95% FTP' },
+      { duration: 4, target_pct: 0.50, label: 'Easy spin before test' },
+      { duration: 8, target_pct: 1.08, label: '8m All-Out Effort 1 (Avg W × 0.90)' },
+      { duration: 10, target_pct: 0.48, label: 'Easy spinning recovery' },
+      { duration: 8, target_pct: 1.08, label: '8m All-Out Effort 2 (Avg W × 0.90)' },
+      { duration: 10, target_pct: 0.45, label: 'Easy cooldown spin' }
+    ]
+  },
+  {
+    id: 'ftp_test_tte_long',
+    title: 'Long-Form FTP Test (Baseline)',
+    description: 'Kolie Moore style continuous threshold & Time-to-Exhaustion (TTE) test that avoids anaerobic skew. Settle in at ~93% FTP for 10m, hold 100% target FTP for 20m, then steadily push to exhaustion over the final 10m. Set FTP to 100% of your 40m average power.',
+    category: 'Tests',
+    intensity: 'Hard',
+    sport: 'Cycling',
+    methodologies: ['polarized', 'pyramidal', 'norwegian'],
+    duration_minutes: 70,
+    tss: 84,
+    workout_steps: [
+      { duration: 15, target_pct: 0.58, label: 'Gradual progressive warmup' },
+      { duration: 2, target_pct: 0.85, label: 'Threshold cadence settle' },
+      { duration: 3, target_pct: 0.52, label: 'Easy spin before test' },
+      { duration: 10, target_pct: 0.93, label: 'Settle steady @ 93% target FTP' },
+      { duration: 20, target_pct: 1.00, label: 'Hold steady @ 100% target FTP' },
+      { duration: 10, target_pct: 1.04, label: 'Progressive finish to exhaustion' },
+      { duration: 10, target_pct: 0.45, label: 'Easy cooldown (FTP = 40m Avg W)' }
+    ]
   }
 ];
 
@@ -810,7 +854,14 @@ export const matchWorkoutToLibrary = (
 
   // Filter library by closest category
   let candidateCategory: LibraryWorkout['category'][] = [];
-  if (normalizedFocus.includes('ftp test') || normalizedFocus.includes('ramp test') || /\b20[- ]?min(?:ute)?\s+test\b/.test(normalizedFocus)) {
+  if (
+    normalizedFocus.includes('ftp test') ||
+    normalizedFocus.includes('ramp test') ||
+    normalizedFocus.includes('tte test') ||
+    normalizedFocus.includes('kolie') ||
+    /\b(?:8|20)[- ]?min(?:ute)?\s+test\b/.test(normalizedFocus) ||
+    normalizedFocus.includes('2x8')
+  ) {
     candidateCategory = ['Tests'];
   } else if (normalizedFocus.includes('vo2') || normalizedFocus.includes('aerobic capacity') || normalizedFocus.includes('30/30')) {
     candidateCategory = ['VO2 Max'];

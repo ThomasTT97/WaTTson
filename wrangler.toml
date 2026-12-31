@@ -10,9 +10,14 @@ pages_build_output_dir = "dist"
 #   * /functions/api/gemini/stream.ts -> Handles server-side streaming AI requests
 #   * /functions/api/llm/status.ts -> Reports LLM fallback availability & status
 #   * /functions/api/intervals-proxy/[[path]].ts -> Handles Intervals.icu CORS proxy
+#   * /functions/api/telegram/[[path]].ts -> Handles Telegram Webhook Mode & chat sync
 #
 # Environment Variables required in Cloudflare Pages dashboard:
 #   * GEMINI_API_KEY (Primary Google Gemini API Key)
+#   * TELEGRAM_BOT_TOKEN (Telegram Bot API token from @BotFather)
+#   * TELEGRAM_WEBHOOK_SECRET (Random secret string verified on /api/telegram/webhook)
+# KV Namespace binding required in Cloudflare Pages (Settings -> Bindings):
+#   * Variable name: TELEGRAM_KV
 # Optional free-tier fallback provider keys:
 #   * GROQ_API_KEY, CEREBRAS_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY, GITHUB_MODELS_TOKEN
 

@@ -132,6 +132,20 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
     }
   }, [webhookInput, onRefresh]);
 
+  const handleDisableWebhook = useCallback(async () => {
+    clearFeedback();
+    setActionBusy('webhook-off');
+    try {
+      await setTelegramTransportMode('off');
+      await onRefresh();
+      setActionNotice('Webhook disabled.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not disable Telegram webhook.');
+    } finally {
+      setActionBusy(null);
+    }
+  }, [onRefresh]);
+
   const handleSendTest = useCallback(async () => {
     clearFeedback();
     setActionBusy('test');
@@ -243,10 +257,12 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
       </div>
 
       {/* Feedback banners */}
-      {(error || actionError || status?.botError || status?.lastPollError) && (
+      {(error || actionError || status?.botError || status?.lastPollError || status?.webhookLastError) && (
         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-start gap-2.5 text-xs text-rose-300">
           <AlertCircle size={15} className="text-rose-400 shrink-0 mt-0.5" />
-          <span className="leading-relaxed">{actionError || error || status?.botError || status?.lastPollError}</span>
+          <span className="leading-relaxed">
+            {actionError || error || status?.botError || status?.lastPollError || `Webhook error from Telegram: ${status?.webhookLastError}`}
+          </span>
         </div>
       )}
 
@@ -254,6 +270,24 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
         <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-2.5 text-xs text-emerald-300">
           <CheckCircle2 size={15} className="text-emerald-400 shrink-0 mt-0.5" />
           <span className="leading-relaxed">{actionNotice}</span>
+        </div>
+      )}
+
+      {status && status.kvConfigured === false && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start gap-2.5 text-xs text-amber-200">
+          <AlertCircle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+          <span className="leading-relaxed">
+            Cloudflare KV storage isn&apos;t bound yet. Create a KV namespace in Cloudflare and bind it as <code className="font-mono text-amber-100">TELEGRAM_KV</code> in <strong>Pages &rarr; Settings &rarr; Bindings</strong>, then redeploy.
+          </span>
+        </div>
+      )}
+
+      {status && status.pollingSupported === false && status.webhookSecretConfigured === false && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start gap-2.5 text-xs text-amber-200">
+          <AlertCircle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+          <span className="leading-relaxed">
+            Add <code className="font-mono text-amber-100">TELEGRAM_WEBHOOK_SECRET</code> (any long random string) in Cloudflare <strong>Pages &rarr; Settings &rarr; Variables and secrets</strong> and redeploy before registering your webhook.
+          </span>
         </div>
       )}
 
@@ -430,7 +464,9 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
               <div>
                 <h3 className="text-xs font-bold text-white">Live Polling Mode</h3>
                 <p className="text-[11px] text-slate-400 leading-relaxed mt-0.5">
-                  Best for preview or local testing. The server fetches updates directly from Telegram without needing a public webhook URL.
+                  {status?.pollingSupported === false
+                    ? 'Not available on serverless Cloudflare Pages—use Webhook Mode below instead.'
+                    : 'Best for preview or local testing. The server fetches updates directly from Telegram without needing a public webhook URL.'}
                 </p>
               </div>
             </div>
@@ -438,9 +474,11 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
             <button
               type="button"
               onClick={handleTogglePolling}
-              disabled={actionBusy !== null}
+              disabled={actionBusy !== null || status?.pollingSupported === false}
               aria-label="Toggle Telegram live polling"
-              className={`w-12 h-7 rounded-full transition-colors relative shrink-0 cursor-pointer disabled:opacity-50 ${
+              className={`w-12 h-7 rounded-full transition-colors relative shrink-0 disabled:opacity-40 ${
+                status?.pollingSupported === false ? 'cursor-not-allowed' : 'cursor-pointer'
+              } ${
                 status?.pollingActive ? 'bg-emerald-500' : 'bg-white/10'
               }`}
             >
@@ -456,14 +494,14 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
               <span>Webhook Mode (Published HTTPS App)</span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              For an always-on published HTTPS deployment, register this webhook URL with Telegram. Requests are verified with a secret token header.
+              For an always-on published HTTPS deployment, register this webhook URL with Telegram. Requests are verified with your <code className="font-mono text-slate-300">TELEGRAM_WEBHOOK_SECRET</code> header.
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="url"
                 value={webhookInput}
                 onChange={(e) => setWebhookInput(e.target.value)}
-                placeholder="https://your-app.run.app/api/telegram/webhook"
+                placeholder="https://wattson-coach.pages.dev/api/telegram/webhook"
                 className="flex-1 bg-white/[0.04] border border-white/10 rounded-xl px-3 py-2 text-xs font-mono text-slate-200 placeholder:text-slate-600 outline-none focus:border-sky-500/40"
               />
               <button
@@ -476,9 +514,31 @@ export const TelegramSettingsPanel: React.FC<TelegramSettingsPanelProps> = ({
               </button>
             </div>
             {status?.webhookUrl && (
-              <p className="text-[11px] text-emerald-400 font-mono truncate">
-                Active: {status.webhookUrl}
-              </p>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-[11px] text-emerald-400 font-mono truncate">
+                    Active: {status.webhookUrl}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleDisableWebhook}
+                    disabled={actionBusy !== null}
+                    className="text-[11px] font-semibold text-rose-300 hover:text-rose-200 cursor-pointer disabled:opacity-50"
+                  >
+                    {actionBusy === 'webhook-off' ? 'Disabling...' : 'Disable'}
+                  </button>
+                </div>
+                {typeof status.webhookPendingUpdates === 'number' && status.webhookPendingUpdates > 0 && (
+                  <p className="text-[11px] text-amber-300 font-mono">
+                    Pending updates queued on Telegram: {status.webhookPendingUpdates}
+                  </p>
+                )}
+                {status.webhookLastError && (
+                  <p className="text-[11px] text-rose-300">
+                    Last Telegram delivery error{status.webhookLastErrorAt ? ` (${formatRelative(status.webhookLastErrorAt)})` : ''}: {status.webhookLastError}
+                  </p>
+                )}
+              </div>
             )}
           </div>
         </div>

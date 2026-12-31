@@ -19,7 +19,13 @@ export interface TelegramStatusSnapshot {
   botError: string | null;
   mode: 'idle' | 'polling' | 'webhook';
   webhookUrl: string | null;
+  webhookPendingUpdates?: number | null;
+  webhookLastError?: string | null;
+  webhookLastErrorAt?: number | null;
   pollingActive: boolean;
+  pollingSupported?: boolean;
+  webhookSecretConfigured?: boolean;
+  kvConfigured?: boolean;
   lastPollError: string | null;
   lastUpdateAt: number | null;
   linked: boolean;

@@ -81,7 +81,13 @@ export interface TelegramStatusResponse {
   botError: string | null;
   mode: TelegramTransportMode;
   webhookUrl: string | null;
+  webhookPendingUpdates?: number | null;
+  webhookLastError?: string | null;
+  webhookLastErrorAt?: number | null;
   pollingActive: boolean;
+  pollingSupported?: boolean;
+  webhookSecretConfigured?: boolean;
+  kvConfigured?: boolean;
   lastPollError: string | null;
   lastUpdateAt: number | null;
   linked: boolean;
@@ -118,14 +124,32 @@ let lastPollError: string | null = null;
 let lastUpdateAt: number | null = null;
 let registeredWebhookUrl: string | null = null;
 
+function readEnvKey(env: Record<string, string | undefined>, targetKey: string): string | null {
+  const direct = env[targetKey] ?? process.env[targetKey];
+  if (typeof direct === 'string' && direct.trim().length > 0) {
+    return direct.trim();
+  }
+  const normalized = targetKey.toLowerCase();
+  for (const source of [env, process.env]) {
+    if (!source || typeof source !== 'object') continue;
+    for (const key of Object.keys(source)) {
+      if (key.trim().toLowerCase() === normalized) {
+        const val = source[key];
+        if (typeof val === 'string' && val.trim().length > 0) {
+          return val.trim();
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function getBotToken(env: Record<string, string | undefined>): string | null {
-  const token = (env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  return token.length > 0 ? token : null;
+  return readEnvKey(env, 'TELEGRAM_BOT_TOKEN');
 }
 
 export function getWebhookSecret(env: Record<string, string | undefined>): string {
-  const configured = (env.TELEGRAM_WEBHOOK_SECRET || process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
-  return configured.length > 0 ? configured : runtimeWebhookSecret;
+  return readEnvKey(env, 'TELEGRAM_WEBHOOK_SECRET') || runtimeWebhookSecret;
 }
 
 export function verifyWebhookSecretHeader(
@@ -573,6 +597,9 @@ export async function getTelegramStatusForUser(
 
   // Inspect webhook state if configured and not actively polling
   let webhookUrl = registeredWebhookUrl;
+  let webhookPendingUpdates: number | null = null;
+  let webhookLastError: string | null = null;
+  let webhookLastErrorAt: number | null = null;
   if (configured && !pollingActive && transportMode !== 'polling') {
     const token = getBotToken(env)!;
     try {
@@ -581,10 +608,17 @@ export async function getTelegramStatusForUser(
         webhookUrl = wh.url;
         registeredWebhookUrl = wh.url;
         transportMode = 'webhook';
+        webhookPendingUpdates = typeof wh.pending_update_count === 'number' ? wh.pending_update_count : 0;
+        webhookLastError = typeof wh.last_error_message === 'string' && wh.last_error_message.trim()
+          ? wh.last_error_message.trim()
+          : null;
+        webhookLastErrorAt = typeof wh.last_error_date === 'number' ? wh.last_error_date * 1000 : null;
       } else if (transportMode === 'webhook') {
         webhookUrl = null;
         registeredWebhookUrl = null;
         transportMode = 'idle';
+      } else if (typeof wh?.pending_update_count === 'number') {
+        webhookPendingUpdates = wh.pending_update_count;
       }
     } catch {
       // Keep last known value
@@ -603,7 +637,13 @@ export async function getTelegramStatusForUser(
     botError: error,
     mode: pollingActive ? 'polling' : webhookUrl ? 'webhook' : 'idle',
     webhookUrl: pollingActive ? null : webhookUrl,
+    webhookPendingUpdates,
+    webhookLastError,
+    webhookLastErrorAt,
     pollingActive,
+    pollingSupported: true,
+    webhookSecretConfigured: Boolean(readEnvKey(env, 'TELEGRAM_WEBHOOK_SECRET')),
+    kvConfigured: true,
     lastPollError,
     lastUpdateAt,
     linked: Boolean(link),
@@ -904,8 +944,11 @@ export async function processTelegramUpdate(
       env
     );
     replyRaw = result.text;
+    lastPollError = null;
   } catch (err: any) {
-    console.error('[Telegram Bridge] LLM generation failed:', err?.message || err);
+    const msgErr = err?.message || 'LLM generation failed';
+    lastPollError = msgErr;
+    console.error('[Telegram Bridge] LLM generation failed:', msgErr);
     await sendTelegramChatMessage(
       env,
       chatId,
