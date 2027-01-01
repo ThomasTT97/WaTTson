@@ -670,7 +670,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = (props) => {
         <div
           className={`flex-none px-3.5 md:px-6 pt-2 bg-[#06090f]/95 backdrop-blur-xl border-t border-white/[0.06] z-20 flex flex-col gap-2 transition-[padding] duration-150 ${
             isKeyboardOpen
-              ? 'pb-[max(0.625rem,env(safe-area-inset-bottom,0px))]'
+              ? 'pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] md:pb-4'
               : 'pb-[calc(4.35rem+env(safe-area-inset-bottom,0px)*0.45)] md:pb-4'
           }`}
         >

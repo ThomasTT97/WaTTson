@@ -411,17 +411,6 @@ const App: React.FC = () => {
   const [specificRideTweakInput, setSpecificRideTweakInput] = useState('');
   const [visiblePastCount, setVisiblePastCount] = useState<number>(25);
 
-  useEffect(() => {
-    if (!window.visualViewport) return;
-    const handleResize = () => {
-      if (window.visualViewport) {
-        setIsKeyboardOpen(window.visualViewport.height < window.innerHeight - 100);
-      }
-    };
-    window.visualViewport.addEventListener('resize', handleResize);
-    return () => window.visualViewport?.removeEventListener('resize', handleResize);
-  }, []);
-
   const [showRequestChangeModal, setShowRequestChangeModal] = useState(false);
   const [replaceTarget, setReplaceTarget] = useState<{ day: WeeklyBriefing['days'][0]; date: Date } | null>(null);
   const [showDirectivesSubModal, setShowDirectivesSubModal] = useState(false);
@@ -2707,47 +2696,124 @@ const App: React.FC = () => {
 
 
   useEffect(() => {
+    const nonKeyboardInputTypes = new Set([
+      'button', 'checkbox', 'color', 'file', 'hidden',
+      'image', 'radio', 'range', 'reset', 'submit'
+    ]);
+
+    const isKeyboardInput = (el: EventTarget | Element | null): boolean => {
+      if (!el || !(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      if (el.tagName === 'TEXTAREA') {
+        const textarea = el as HTMLTextAreaElement;
+        return !textarea.readOnly && !textarea.disabled;
+      }
+      if (el.tagName === 'INPUT') {
+        const input = el as HTMLInputElement;
+        if (input.readOnly || input.disabled) return false;
+        return !nonKeyboardInputTypes.has((input.type || 'text').toLowerCase());
+      }
+      return false;
+    };
+
+    const vv = window.visualViewport;
+    let baselineWidth = window.innerWidth;
+    let baselineHeight = Math.max(window.innerHeight, vv ? vv.height : 0);
+    let didShrinkWhileFocused = false;
+    let focusOutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearFocusOutTimer = () => {
+      if (focusOutTimer !== null) {
+        clearTimeout(focusOutTimer);
+        focusOutTimer = null;
+      }
+    };
+
+    const isViewportShrunk = () => {
+      if (!vv) return false;
+      const diffFromInner = window.innerHeight - vv.height;
+      const diffFromBaseline = baselineHeight - vv.height;
+      return diffFromInner > 120 || diffFromBaseline > 140;
+    };
+
+    const syncBaseline = () => {
+      const currentHeight = Math.max(window.innerHeight, vv ? vv.height : 0);
+      if (Math.abs(window.innerWidth - baselineWidth) > 50) {
+        baselineWidth = window.innerWidth;
+        baselineHeight = currentHeight;
+        didShrinkWhileFocused = false;
+      } else if (currentHeight > baselineHeight) {
+        baselineHeight = currentHeight;
+      }
+    };
+
     const handleFocusIn = (e: FocusEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+      if (isKeyboardInput(e.target)) {
+        clearFocusOutTimer();
+        didShrinkWhileFocused = isViewportShrunk();
         setIsKeyboardOpen(true);
       }
     };
 
     const handleFocusOut = () => {
-      setTimeout(() => {
-        const active = document.activeElement;
-        if (!active || (active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA')) {
+      clearFocusOutTimer();
+      focusOutTimer = setTimeout(() => {
+        focusOutTimer = null;
+        if (!isKeyboardInput(document.activeElement) && !isViewportShrunk()) {
+          didShrinkWhileFocused = false;
           setIsKeyboardOpen(false);
         }
-      }, 100);
+      }, 150);
     };
+
+    const handleViewportResize = () => {
+      syncBaseline();
+      const shrunk = isViewportShrunk();
+      const focused = isKeyboardInput(document.activeElement);
+
+      if (shrunk) {
+        if (focused) {
+          didShrinkWhileFocused = true;
+        }
+        setIsKeyboardOpen(true);
+      } else if (!focused) {
+        didShrinkWhileFocused = false;
+        setIsKeyboardOpen(false);
+      } else if (didShrinkWhileFocused && vv && baselineHeight - vv.height < 80) {
+        // Keyboard was explicitly dismissed (e.g. Android back button) while input remained focused
+        didShrinkWhileFocused = false;
+        setIsKeyboardOpen(false);
+      }
+    };
+
+    const handleOrientationChange = () => {
+      setTimeout(() => {
+        baselineWidth = window.innerWidth;
+        baselineHeight = Math.max(window.innerHeight, vv ? vv.height : 0);
+        if (!isKeyboardInput(document.activeElement) && !isViewportShrunk()) {
+          didShrinkWhileFocused = false;
+          setIsKeyboardOpen(false);
+        }
+      }, 250);
+    };
+
+    if (isKeyboardInput(document.activeElement) || isViewportShrunk()) {
+      setIsKeyboardOpen(true);
+    }
 
     window.addEventListener('focusin', handleFocusIn);
     window.addEventListener('focusout', handleFocusOut);
-
-    const vv = window.visualViewport;
-    const handleViewportResize = () => {
-      if (vv) {
-        const isMobileKeyboard = window.innerHeight - vv.height > 150;
-        if (isMobileKeyboard) {
-          setIsKeyboardOpen(true);
-        } else {
-          const active = document.activeElement;
-          if (!active || (active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA')) {
-            setIsKeyboardOpen(false);
-          }
-        }
-      }
-    };
+    window.addEventListener('orientationchange', handleOrientationChange);
 
     if (vv) {
       vv.addEventListener('resize', handleViewportResize);
     }
 
     return () => {
+      clearFocusOutTimer();
       window.removeEventListener('focusin', handleFocusIn);
       window.removeEventListener('focusout', handleFocusOut);
+      window.removeEventListener('orientationchange', handleOrientationChange);
       if (vv) {
         vv.removeEventListener('resize', handleViewportResize);
       }
